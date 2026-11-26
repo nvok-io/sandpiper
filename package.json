@@ -1,14 +1,31 @@
 {
   "name": "sandpiper",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
+  "description": "Run database migrations from your local machine against the environment you choose.",
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "type": "module",
+  "bin": {
+    "sandpiper": "./bin/sandpiper.mjs"
+  },
+  "files": [
+    "bin"
+  ],
+  "scripts": {
+    "dev": "node src/index.ts",
+    "build": "tsdown",
+    "start": "node bin/sandpiper.mjs",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "typecheck": "tsc --noEmit",
+    "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm build"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
@@ -17,5 +34,15 @@
     }
   },
   "packageManager": "pnpm@12.23.0",
-  "type": "module"
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "chalk": "^6.0.1",
+    "commander": "^15.1.0",
+    "inquirer": "^14.3.1",
+    "ora": "^10.0.0",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "tsdown": "^0.23.7",
+    "typescript": "^7.0.2"
+  }
 }
