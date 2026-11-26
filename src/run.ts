@@ -225,7 +225,7 @@ async function confirmProduction(): Promise<boolean> {
 }
 
 function warn(message: string | null): void {
-  if (message) ora().warn(message)
+  if (message) ora().warn(chalk.yellowBright(message))
 }
 
 function fail(message: string, exitCode = 1): void {

@@ -25857,7 +25857,7 @@ async function confirmProduction() {
 	}])).apply;
 }
 function warn(message) {
-	if (message) ora().warn(message);
+	if (message) ora().warn(chalk.yellowBright(message));
 }
 function fail(message, exitCode = 1) {
 	console.error(chalk.red(message));
