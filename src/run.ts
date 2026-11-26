@@ -109,8 +109,6 @@ async function runFlow(): Promise<void> {
     payloadVercelPostgres: project.payloadVercelPostgres,
     supabasePackage: project.supabasePackage,
     action,
-    environmentName: environment.name,
-    sourceName: environment.sourceName,
     url: environment.url,
   })
   for (const message of built.warnings) warn(message)
@@ -119,7 +117,6 @@ async function runFlow(): Promise<void> {
     cwd: project.cwd,
     argv: built.argv,
     env: childEnv(project, tool, environment.url),
-    infoLine: infoLine(action, environment.name, viaLabel(project, tool), built.display),
     successLine: action === 'status' ? 'Status completed.' : 'Migrations completed.',
   })
   process.exitCode = code
@@ -142,22 +139,6 @@ function childEnv(project: DetectedProject, tool: ToolId | null, url: string): N
   env.DATABASE_URI = url
   if (project.payloadVercelPostgres) env.POSTGRES_URL = url
   return env
-}
-
-function viaLabel(project: DetectedProject, tool: ToolId | null): string {
-  if (project.script) return project.script.name
-  if (tool) return TOOL_LABELS[tool]
-  return 'command'
-}
-
-function infoLine(
-  action: Action,
-  environment: EnvironmentName,
-  via: string,
-  display: string,
-): string {
-  const actionLabel = action === 'status' ? 'Status' : 'Migrate'
-  return `${actionLabel} against ${ENVIRONMENT_LABELS[environment]} (${via}): ${display}`
 }
 
 function defaultCommandWarning(tool: ToolId): string {

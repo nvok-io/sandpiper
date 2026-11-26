@@ -176,7 +176,9 @@ async function loadVarlockValues(input: ResolveInput): Promise<UrlValues> {
 }
 
 // Installed binary, not a downloaded copy. `--agent` redacts values, so it is not passed.
-// Yarn 1 has no `yarn exec`; it runs the binary through `yarn run`.
+// Yarn 1 has no `yarn exec`; it runs the binary through `yarn run`, which prints
+// `$ <command>` on stdout. `--silent` hides that line so the captured JSON stays the
+// child's stdout. Yarn 2+ uses `yarn exec` and does not echo.
 function varlockInvocation(
   packageManager: PackageManager,
   yarnMajor: 1 | 2 | null,
@@ -190,7 +192,7 @@ function varlockInvocation(
     case 'bun':
       return { command: 'bunx', args: loadArgs }
     case 'yarn':
-      if (yarnMajor === 1) return { command: 'yarn', args: ['run', ...loadArgs] }
+      if (yarnMajor === 1) return { command: 'yarn', args: ['--silent', 'run', ...loadArgs] }
       return { command: 'yarn', args: ['exec', '--', ...loadArgs] }
     default: {
       const unexpected: never = packageManager
