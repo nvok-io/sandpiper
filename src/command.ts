@@ -50,17 +50,26 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
   }
 
   const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings)
-  const scriptMentionsVarlock = input.script?.command.includes('varlock') ?? false
-  const argv =
-    input.hasVarlock && !scriptMentionsVarlock
-      ? wrapVarlock(input.packageManager, input.yarnMajor, command)
-      : command
+  const argv = shouldWrapVarlock(input)
+    ? wrapVarlock(input.packageManager, input.yarnMajor, command)
+    : command
 
   return {
     argv,
     display: displayLine(argv, input.url, input.sourceName),
     warnings,
   }
+}
+
+// A script that already names varlock is left alone. Payload's native migrate command
+// runs varlock itself when the project depends on it, so the default Payload command
+// (no db:migrate or migrate script) is not wrapped again. User scripts that do not
+// mention varlock, and Prisma, Drizzle, and Supabase defaults, stay wrapped.
+function shouldWrapVarlock(input: BuildCommandInput): boolean {
+  if (!input.hasVarlock) return false
+  if (input.script?.command.includes('varlock')) return false
+  if (input.script === null && input.tool === 'payload') return false
+  return true
 }
 
 function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {

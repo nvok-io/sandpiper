@@ -24732,13 +24732,18 @@ function buildCommand(input) {
 	const warnings = [];
 	if (input.script && supabaseScriptNeedsWarning(input)) warnings.push(SUPABASE_SCRIPT_WARNING);
 	const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings);
-	const scriptMentionsVarlock = input.script?.command.includes("varlock") ?? false;
-	const argv = input.hasVarlock && !scriptMentionsVarlock ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command;
+	const argv = shouldWrapVarlock(input) ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command;
 	return {
 		argv,
 		display: displayLine(argv, input.url, input.sourceName),
 		warnings
 	};
+}
+function shouldWrapVarlock(input) {
+	if (!input.hasVarlock) return false;
+	if (input.script?.command.includes("varlock")) return false;
+	if (input.script === null && input.tool === "payload") return false;
+	return true;
 }
 function supabaseScriptNeedsWarning(input) {
 	const command = input.script?.command ?? "";
