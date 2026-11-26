@@ -24732,10 +24732,8 @@ function buildCommand(input) {
 	const warnings = [];
 	if (input.script && supabaseScriptNeedsWarning(input)) warnings.push(SUPABASE_SCRIPT_WARNING);
 	const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings);
-	const argv = shouldWrapVarlock(input) ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command;
 	return {
-		argv,
-		display: displayLine(argv, input.url, input.sourceName),
+		argv: shouldWrapVarlock(input) ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command,
 		warnings
 	};
 }
@@ -24750,7 +24748,7 @@ function supabaseScriptNeedsWarning(input) {
 	return input.tool === "supabase" || input.supabasePackage || command.includes("supabase");
 }
 function scriptArgv(input, script) {
-	return runScript(input.packageManager, script.name, []);
+	return runScript(input.packageManager, input.yarnMajor, script.name, []);
 }
 function defaultArgv(input, warnings) {
 	switch (input.tool) {
@@ -24797,7 +24795,7 @@ function drizzleArgs(action, url) {
 }
 function payloadArgv(input) {
 	const argument = input.action === "status" ? "migrate:status" : "migrate";
-	if (input.payloadScript !== null && input.payloadScript.trim() !== "") return runScript(input.packageManager, "payload", [argument]);
+	if (input.payloadScript !== null && input.payloadScript.trim() !== "") return runScript(input.packageManager, input.yarnMajor, "payload", [argument]);
 	return runBinary(input.packageManager, input.yarnMajor, "payload", [argument]);
 }
 function supabaseArgv(input) {
@@ -24814,42 +24812,39 @@ function supabaseArgv(input) {
 	if (input.supabasePackage) return runBinary(input.packageManager, input.yarnMajor, "supabase", args);
 	return ["supabase", ...args];
 }
-function runScript(packageManager, script, args) {
+function runScript(packageManager, yarnMajor, script, args) {
 	switch (packageManager) {
 		case "pnpm": return args.length > 0 ? [
 			"pnpm",
 			"run",
+			"--silent",
 			script,
 			"--",
 			...args
 		] : [
 			"pnpm",
 			"run",
+			"--silent",
 			script
 		];
 		case "npm": return args.length > 0 ? [
 			"npm",
 			"run",
+			"--silent",
 			script,
 			"--",
 			...args
 		] : [
 			"npm",
 			"run",
+			"--silent",
 			script
 		];
-		case "yarn": return args.length > 0 ? [
-			"yarn",
-			script,
-			...args
-		] : [
-			"yarn",
-			"run",
-			script
-		];
+		case "yarn": return yarnArgv(yarnMajor, args.length > 0 ? [script, ...args] : ["run", script]);
 		case "bun": return [
 			"bun",
 			"run",
+			"--silent",
 			script,
 			...args
 		];
@@ -24880,12 +24875,11 @@ function runBinary(packageManager, yarnMajor, bin, args) {
 				bin,
 				...args
 			];
-			return [
-				"yarn",
+			return yarnArgv(yarnMajor, [
 				"run",
 				bin,
 				...args
-			];
+			]);
 		case "bun": return [
 			"bunx",
 			bin,
@@ -24924,14 +24918,13 @@ function wrapVarlock(packageManager, yarnMajor, command) {
 				"--",
 				...command
 			];
-			return [
-				"yarn",
+			return yarnArgv(yarnMajor, [
 				"run",
 				"varlock",
 				"run",
 				"--",
 				...command
-			];
+			]);
 		case "bun": return [
 			"bunx",
 			"varlock",
@@ -24942,19 +24935,13 @@ function wrapVarlock(packageManager, yarnMajor, command) {
 		default: return assertNever(packageManager);
 	}
 }
-function displayLine(argv, url, sourceName) {
-	const token = `$${sourceName}`;
-	const line = argv.map((arg) => redactArg(arg, url, token)).join(" ");
-	if (url.includes("://") && url.length >= 8) return line.replaceAll(url, token);
-	return line;
-}
-function redactArg(arg, url, token) {
-	if (url.length === 0 || !arg.includes(url)) return arg;
-	const isWholeArgument = arg === url;
-	const isFlagValue = arg.endsWith(`=${url}`);
-	const isUrl = url.includes("://") && url.length >= 8;
-	if (isWholeArgument || isFlagValue || isUrl) return arg.replaceAll(url, token);
-	return arg;
+function yarnArgv(yarnMajor, args) {
+	if (yarnMajor === 2) return ["yarn", ...args];
+	return [
+		"yarn",
+		"--silent",
+		...args
+	];
 }
 function assertNever(value) {
 	throw new Error(`Unexpected value: ${String(value)}`);
@@ -25091,7 +25078,11 @@ function varlockInvocation(packageManager, yarnMajor) {
 		case "yarn":
 			if (yarnMajor === 1) return {
 				command: "yarn",
-				args: ["run", ...loadArgs]
+				args: [
+					"--silent",
+					"run",
+					...loadArgs
+				]
 			};
 			return {
 				command: "yarn",
@@ -25293,7 +25284,6 @@ const SECRET_ENV_KEYS = [
 const DATABASE_URL_REFERENCE = "%DATABASE_URL%";
 function executeCommand(input) {
 	const secrets = collectSecrets(input.env, input.argv);
-	ora().info(redact(input.infoLine, secrets));
 	if (input.argv.length === 0 || !input.argv[0]) {
 		ora().fail("No command to run.");
 		return Promise.resolve(1);
@@ -25768,8 +25758,6 @@ async function runFlow() {
 		payloadVercelPostgres: project.payloadVercelPostgres,
 		supabasePackage: project.supabasePackage,
 		action,
-		environmentName: environment.name,
-		sourceName: environment.sourceName,
 		url: environment.url
 	});
 	for (const message of built.warnings) warn(message);
@@ -25777,7 +25765,6 @@ async function runFlow() {
 		cwd: project.cwd,
 		argv: built.argv,
 		env: childEnv(project, tool, environment.url),
-		infoLine: infoLine(action, environment.name, viaLabel(project, tool), built.display),
 		successLine: action === "status" ? "Status completed." : "Migrations completed."
 	});
 	process.exitCode = code;
@@ -25796,14 +25783,6 @@ function childEnv(project, tool, url) {
 	env.DATABASE_URI = url;
 	if (project.payloadVercelPostgres) env.POSTGRES_URL = url;
 	return env;
-}
-function viaLabel(project, tool) {
-	if (project.script) return project.script.name;
-	if (tool) return TOOL_LABELS[tool];
-	return "command";
-}
-function infoLine(action, environment, via, display) {
-	return `${action === "status" ? "Status" : "Migrate"} against ${ENVIRONMENT_LABELS[environment]} (${via}): ${display}`;
 }
 function defaultCommandWarning(tool) {
 	return `No db:migrate or migrate script found. Using the default ${TOOL_LABELS[tool]} command.`;

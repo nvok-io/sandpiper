@@ -18,11 +18,12 @@ export function executeCommand(input: {
   cwd: string
   argv: string[]
   env: NodeJS.ProcessEnv
-  infoLine: string
   successLine: string
 }): Promise<number> {
   const secrets = collectSecrets(input.env, input.argv)
-  ora().info(redact(input.infoLine, secrets))
+
+  // Do not print the command. Runners that echo the script body are given their silent
+  // flag in command.ts. The child still inherits stdout and stderr.
 
   if (input.argv.length === 0 || !input.argv[0]) {
     ora().fail('No command to run.')

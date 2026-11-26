@@ -47,8 +47,8 @@ unpooled name wins over the bare name. A bare name prints a warning. Neither pai
 - `DATABASE_URL_PRODUCTION_UNPOOLED`
 - `DATABASE_URL_PRODUCTION`
 
-The URL is passed to the child process. Sandpiper does not print it. The line shown before the
-command redacts the value to the variable name, for example `$DATABASE_URL_STAGING_UNPOOLED`.
+The URL is passed to the child process. Sandpiper does not print it, and it does not print the
+command before the child runs. The child's own output is the record of the command.
 
 ## Requirements
 
@@ -88,7 +88,7 @@ src/cli.ts         Commander program. The default action runs the migration flow
 src/run.ts         Prompt order, fail-closed checks, and the child environment
 src/project.ts     package.json, scripts, package manager, and tool detection
 src/env.ts         Staging and production URL resolution
-src/command.ts     Script and default-command argv, with the URL redacted for display
+src/command.ts     Script and default-command argv, including the varlock wrapper
 src/execute.ts     Spawns the command and maps its status
 bin/               Build output (git-ignored)
 tsdown.config.ts   Bundler configuration

@@ -1,6 +1,5 @@
 export type BuiltCommand = {
   argv: string[]
-  display: string
   warnings: string[]
 }
 
@@ -21,12 +20,6 @@ type BuildCommandInput = {
   payloadVercelPostgres: boolean
   supabasePackage: boolean
   action: Action
-  environmentName: 'staging' | 'production'
-  sourceName:
-    | 'DATABASE_URL_STAGING_UNPOOLED'
-    | 'DATABASE_URL_STAGING'
-    | 'DATABASE_URL_PRODUCTION_UNPOOLED'
-    | 'DATABASE_URL_PRODUCTION'
   url: string
 }
 
@@ -39,9 +32,9 @@ const SUPABASE_SCRIPT_WARNING =
 const NO_COMMAND =
   'No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.'
 
-// `environmentName` names the target in the caller's info line. `payloadVercelPostgres`
-// does not change argv: the caller sets DATABASE_URL, and for Payload also DATABASE_URI
-// and (when that flag is set) POSTGRES_URL, on the env passed to executeCommand.
+// `payloadVercelPostgres` does not change argv: the caller sets DATABASE_URL, and for
+// Payload also DATABASE_URI and (when that flag is set) POSTGRES_URL, on the env passed
+// to executeCommand. The command line is not returned for display.
 export function buildCommand(input: BuildCommandInput): BuiltCommand {
   const warnings: string[] = []
 
@@ -54,11 +47,7 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
     ? wrapVarlock(input.packageManager, input.yarnMajor, command)
     : command
 
-  return {
-    argv,
-    display: displayLine(argv, input.url, input.sourceName),
-    warnings,
-  }
+  return { argv, warnings }
 }
 
 // A script that already names varlock is left alone. Payload's native migrate command
@@ -78,7 +67,7 @@ function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {
 }
 
 function scriptArgv(input: BuildCommandInput, script: MigrateScript): string[] {
-  return runScript(input.packageManager, script.name, [])
+  return runScript(input.packageManager, input.yarnMajor, script.name, [])
 }
 
 function defaultArgv(input: BuildCommandInput, warnings: string[]): string[] {
@@ -139,7 +128,7 @@ function drizzleArgs(action: Action, url: string): string[] {
 function payloadArgv(input: BuildCommandInput): string[] {
   const argument = input.action === 'status' ? 'migrate:status' : 'migrate'
   if (input.payloadScript !== null && input.payloadScript.trim() !== '') {
-    return runScript(input.packageManager, 'payload', [argument])
+    return runScript(input.packageManager, input.yarnMajor, 'payload', [argument])
   }
   return runBinary(input.packageManager, input.yarnMajor, 'payload', [argument])
 }
@@ -155,16 +144,32 @@ function supabaseArgv(input: BuildCommandInput): string[] {
   return ['supabase', ...args]
 }
 
-function runScript(packageManager: PackageManager, script: string, args: string[]): string[] {
+function runScript(
+  packageManager: PackageManager,
+  yarnMajor: YarnMajor,
+  script: string,
+  args: string[],
+): string[] {
   switch (packageManager) {
     case 'pnpm':
-      return args.length > 0 ? ['pnpm', 'run', script, '--', ...args] : ['pnpm', 'run', script]
+      // `pnpm run` prints `$ <script body>` on stderr. `--silent` drops that line and
+      // still inherits the child's stdout and stderr. `pnpm exec` does not print it.
+      return args.length > 0
+        ? ['pnpm', 'run', '--silent', script, '--', ...args]
+        : ['pnpm', 'run', '--silent', script]
     case 'npm':
-      return args.length > 0 ? ['npm', 'run', script, '--', ...args] : ['npm', 'run', script]
+      // npm prints `> <name>` and `> <script body>` on stdout. `--silent` drops those
+      // lines. `npm exec` does not print them.
+      return args.length > 0
+        ? ['npm', 'run', '--silent', script, '--', ...args]
+        : ['npm', 'run', '--silent', script]
     case 'yarn':
-      return args.length > 0 ? ['yarn', script, ...args] : ['yarn', 'run', script]
+      // Yarn 1 prints the command on stdout. Yarn 2+ does not, and rejects `--silent`.
+      return yarnArgv(yarnMajor, args.length > 0 ? [script, ...args] : ['run', script])
     case 'bun':
-      return ['bun', 'run', script, ...args]
+      // `bun run` prints `$ <script body>` on stderr. `bunx` does not, and `bunx --silent`
+      // means "hide install logs", so it is not used for a binary.
+      return ['bun', 'run', '--silent', script, ...args]
     default:
       return assertNever(packageManager)
   }
@@ -183,7 +188,7 @@ function runBinary(
       return ['npm', 'exec', '--', bin, ...args]
     case 'yarn':
       if (yarnMajor === 2) return ['yarn', 'exec', '--', bin, ...args]
-      return ['yarn', 'run', bin, ...args]
+      return yarnArgv(yarnMajor, ['run', bin, ...args])
     case 'bun':
       return ['bunx', bin, ...args]
     default:
@@ -203,7 +208,7 @@ function wrapVarlock(
       return ['npm', 'exec', '--', 'varlock', 'run', '--', ...command]
     case 'yarn':
       if (yarnMajor === 2) return ['yarn', 'exec', '--', 'varlock', 'run', '--', ...command]
-      return ['yarn', 'run', 'varlock', 'run', '--', ...command]
+      return yarnArgv(yarnMajor, ['run', 'varlock', 'run', '--', ...command])
     case 'bun':
       return ['bunx', 'varlock', 'run', '--', ...command]
     default:
@@ -211,24 +216,12 @@ function wrapVarlock(
   }
 }
 
-function displayLine(
-  argv: readonly string[],
-  url: string,
-  sourceName: BuildCommandInput['sourceName'],
-): string {
-  const token = `$${sourceName}`
-  const line = argv.map((arg) => redactArg(arg, url, token)).join(' ')
-  if (url.includes('://') && url.length >= 8) return line.replaceAll(url, token)
-  return line
-}
-
-function redactArg(arg: string, url: string, token: string): string {
-  if (url.length === 0 || !arg.includes(url)) return arg
-  const isWholeArgument = arg === url
-  const isFlagValue = arg.endsWith(`=${url}`)
-  const isUrl = url.includes('://') && url.length >= 8
-  if (isWholeArgument || isFlagValue || isUrl) return arg.replaceAll(url, token)
-  return arg
+// Yarn 1 writes `yarn run v…`, `$ <command>`, and `Done in …` to stdout. `--silent` hides
+// those lines and leaves the child's stdout and stderr. Yarn 2+ prints none of them, and a
+// top-level `--silent` is a syntax error, so that CLI is left unchanged.
+function yarnArgv(yarnMajor: YarnMajor, args: string[]): string[] {
+  if (yarnMajor === 2) return ['yarn', ...args]
+  return ['yarn', '--silent', ...args]
 }
 
 function assertNever(value: never): never {
