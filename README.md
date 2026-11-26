@@ -1,11 +1,54 @@
 # Sandpiper
 
-Sandpiper is a CLI for running database migrations from your local machine. It will scan for
-predetermined environment variables, detect the database/ORM provider, then prompt for the
-environment whose database the migrations should run against.
+Sandpiper is a CLI for running database migrations from your local machine. Point it at a Node.js
+project and it detects how that project migrates, resolves the staging or production database URL,
+and prompts before it runs anything.
 
-The migration flow is not implemented yet. The current entry point is a placeholder that proves the
-toolchain end to end.
+Run `sandpiper` with no subcommands, in a terminal. `--help` and `--version` print and exit without
+prompting, and they do not need a `package.json`.
+
+## Prompts
+
+1. **What do you want to do?** `Status` (the default) or `Migrate`.
+2. **Which environment?** `Staging` and `Production` are listed only when that environment has a
+   URL. One available environment is still shown, so the target is confirmed with Enter.
+3. **Apply migrations to production?** Asked only for Migrate against Production. The default is No.
+   No prints `Cancelled.` and exits 0. Status does not ask, including against production.
+
+When the project has no `db:migrate` or `migrate` script and more than one tool is detected,
+Sandpiper asks which tool to run before those prompts. Ctrl+C at a prompt exits 130.
+
+## Tools
+
+Detection looks at the current directory only. A dependency counts in `dependencies`,
+`devDependencies`, or `optionalDependencies`.
+
+| Tool         | Detected from                                |
+| ------------ | -------------------------------------------- |
+| Prisma       | `prisma` or `@prisma/client`                 |
+| Drizzle      | `drizzle-kit` or `drizzle-orm`               |
+| Payload      | `payload`                                    |
+| Supabase CLI | `supabase`, or a `supabase/config.toml` file |
+
+`db:migrate` wins when both migrate scripts exist. The script is the command, with the chosen URL
+injected as `DATABASE_URL`. When neither script exists, Sandpiper warns and runs that tool's default
+status or migrate command. Prisma and Drizzle need their CLI packages installed. The installed
+Prisma major selects the command: 8 and newer use `migration status` / `db migrate`, older releases
+use `migrate status` / `migrate deploy`.
+
+## Database URLs
+
+Sandpiper reads the process environment. It does not parse `.env` files. If the target depends on
+`varlock`, it also runs `varlock load` and lets a non-empty process value win for each name. An
+unpooled name wins over the bare name. A bare name prints a warning. Neither pair set is an error.
+
+- `DATABASE_URL_STAGING_UNPOOLED`
+- `DATABASE_URL_STAGING`
+- `DATABASE_URL_PRODUCTION_UNPOOLED`
+- `DATABASE_URL_PRODUCTION`
+
+The URL is passed to the child process. Sandpiper does not print it. The line shown before the
+command redacts the value to the variable name, for example `$DATABASE_URL_STAGING_UNPOOLED`.
 
 ## Requirements
 
@@ -35,13 +78,18 @@ Pass CLI arguments after the script name, e.g. `pnpm dev --help`.
 | `pnpm typecheck` | Type-checks with `tsc --noEmit`                              |
 | `pnpm check`     | Verification gate: lint, format check, typecheck, then build |
 
-Run `pnpm check` before pushing.
+`pnpm check` is the verification gate. Run it before pushing.
 
 ## Project layout
 
 ```
 src/index.ts       Executable entry point: parses argv and maps failures to exit codes
-src/cli.ts         Commander program definition
+src/cli.ts         Commander program. The default action runs the migration flow
+src/run.ts         Prompt order, fail-closed checks, and the child environment
+src/project.ts     package.json, scripts, package manager, and tool detection
+src/env.ts         Staging and production URL resolution
+src/command.ts     Script and default-command argv, with the URL redacted for display
+src/execute.ts     Spawns the command and maps its status
 bin/               Build output (git-ignored)
 tsdown.config.ts   Bundler configuration
 .oxlintrc.json     Linter configuration
