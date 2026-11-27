@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   publish:
+    environment: Release
     runs-on: ubuntu-latest
     steps:
       - name: Check out the tag
