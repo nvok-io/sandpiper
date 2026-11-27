@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process'
+import { createReadStream } from 'node:fs'
 import { realpath, readFile, stat } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 
 import { isInside } from './config.ts'
 import { EnvError } from './errors.ts'
@@ -11,8 +13,13 @@ import type { SandpiperConfig } from './config.ts'
 export type Classified =
   | { kind: 'op'; ref: string }
   | { kind: 'literal'; value: string }
+  | { kind: 'envfile' }
   | { kind: 'empty' }
   | { kind: 'unsupported' }
+
+// A blank schema item is not a value. It is resolved from env files after the
+// operator picks the target. `empty` is still "nothing to use".
+type Resolvable = Extract<Classified, { kind: 'op' | 'literal' | 'envfile' }>
 
 export type SchemaItem = {
   key: string
@@ -37,7 +44,7 @@ export type Target = {
   label: string
   key: string
   token: string
-  value: Extract<Classified, { kind: 'op' | 'literal' }>
+  value: Resolvable
   sensitive: boolean | null
   requiresMerge: boolean
   bare: boolean
@@ -204,10 +211,17 @@ export function shellOverrideWarnings(
 export async function resolveTarget(
   target: Target,
   schemaFile: string,
+  cwd: string,
 ): Promise<{ url: string; masked: string; extras: Record<string, string>; warnings: string[] }> {
-  const url = await resolveClassified(target.value, target.key)
-  const extras: Record<string, string> = {}
   const warnings: string[] = []
+  const needsFile =
+    target.value.kind === 'envfile' || target.extras.some((extra) => extra.value.kind === 'envfile')
+  const files = needsFile ? await envFileContext(cwd, schemaFile) : null
+  const url =
+    target.value.kind === 'envfile'
+      ? await requireFromEnvFiles(requiredFiles(files, target.key), target.key, schemaFile)
+      : await resolveClassified(target.value, target.key)
+  const extras: Record<string, string> = {}
   for (const extra of target.extras) {
     if (extra.missing || extra.value.kind === 'empty') {
       warnings.push(
@@ -221,13 +235,33 @@ export async function resolveTarget(
       )
       continue
     }
+    if (extra.value.kind === 'envfile') {
+      const picked = await readFromEnvFiles(requiredFiles(files, extra.key), extra.key)
+      if (!picked) {
+        warnings.push(
+          `No ${extra.key} in ${schemaFile} or an env file; the project's own ${extra.name} will be used.`,
+        )
+        continue
+      }
+      const resolved = await materializeFileValue(picked.raw, extra.key)
+      if (resolved === null) {
+        warnings.push(
+          `${extra.key} in ${picked.file} is not a URI or an op:// reference, so it was not set.`,
+        )
+        continue
+      }
+      extras[extra.name] = resolved
+      continue
+    }
     extras[extra.name] = await resolveClassified(extra.value, extra.key)
   }
   return { url, masked: maskUri(url), extras, warnings }
 }
 
-export function shownSecret(value: Extract<Classified, { kind: 'op' | 'literal' }>): string {
-  return value.kind === 'op' ? value.ref : maskUri(value.value)
+export function shownSecret(value: Resolvable): string {
+  if (value.kind === 'op') return value.ref
+  if (value.kind === 'envfile') return '(env file)'
+  return maskUri(value.value)
 }
 
 function explicitTargets(
@@ -245,7 +279,7 @@ function explicitTargets(
       warnings.push(`${spec.key} (named in package.json but not usable)`)
       continue
     }
-    if (resolved.value.kind !== 'op' && resolved.value.kind !== 'literal') continue
+    if (!isResolvable(resolved.value)) continue
     targets.push({
       label,
       key: spec.key,
@@ -322,19 +356,19 @@ function choosePair(
   warnings: string[],
 ): {
   key: string
-  value: Extract<Classified, { kind: 'op' | 'literal' }>
+  value: Resolvable
   sensitive: boolean | null
   bare: boolean
 } | null {
   if (unpooledKey) {
     const resolved = resolveKey(unpooledKey, env, schema, warnings, { blockMessage: true })
-    if (resolved?.value.kind === 'op' || resolved?.value.kind === 'literal') {
+    if (resolved && isResolvable(resolved.value)) {
       return { key: unpooledKey, value: resolved.value, sensitive: resolved.sensitive, bare: false }
     }
   }
   if (bareKey) {
     const resolved = resolveKey(bareKey, env, schema, warnings, { blockMessage: true })
-    if (resolved?.value.kind === 'op' || resolved?.value.kind === 'literal') {
+    if (resolved && isResolvable(resolved.value)) {
       return { key: bareKey, value: resolved.value, sensitive: resolved.sensitive, bare: true }
     }
   }
@@ -369,9 +403,10 @@ function resolveKey(
   }
   if (!item) return null
   const classified = classifyValue(item.raw)
+  // `KEY=` is how varlock says the value comes from an env file. Do not open
+  // those files here: only the key the operator picks is read, and only then.
   if (classified.kind === 'empty') {
-    warnings.push(`${key} (no value)`)
-    return { value: classified, sensitive }
+    return { value: { kind: 'envfile' }, sensitive }
   }
   if (classified.kind === 'unsupported') {
     warnings.push(
@@ -396,7 +431,11 @@ function extrasFor(
       return { name, key, value: classifyValue(fromEnv), missing: false }
     }
     if (!item) return { name, key, value: { kind: 'empty' }, missing: true }
-    return { name, key, value: classifyValue(item.raw), missing: false }
+    const classified = classifyValue(item.raw)
+    if (classified.kind === 'empty') {
+      return { name, key, value: { kind: 'envfile' }, missing: false }
+    }
+    return { name, key, value: classified, missing: false }
   })
 }
 
@@ -443,6 +482,295 @@ async function readOp(ref: string, key: string): Promise<string> {
   const secret = (result.stdout ?? '').trim()
   if (!secret) throw new EnvError(`The 1Password reference for ${key} was empty.`, 1)
   return secret
+}
+
+const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+type EnvFlag = { kind: 'var'; name: string } | { kind: 'literal'; name: string }
+
+type EnvFiles = {
+  projectRoot: string
+  directory: string
+  names: string[]
+  lookedIn: string
+}
+
+function isResolvable(value: Classified): value is Resolvable {
+  return value.kind === 'op' || value.kind === 'literal' || value.kind === 'envfile'
+}
+
+function requiredFiles(files: EnvFiles | null, key: string): EnvFiles {
+  if (files) return files
+  throw new EnvError(`Could not read an env file for ${key}.`, 1)
+}
+
+async function requireFromEnvFiles(
+  files: EnvFiles,
+  key: string,
+  schemaFile: string,
+): Promise<string> {
+  const picked = await readFromEnvFiles(files, key)
+  if (!picked) {
+    throw new EnvError(
+      `${key} is blank in ${schemaFile}. It is not set in the process environment or in ${files.lookedIn}.`,
+      1,
+    )
+  }
+  const resolved = await materializeFileValue(picked.raw, key)
+  if (resolved === null) {
+    throw new EnvError(`${key} in ${picked.file} is not a URI or an op:// reference.`, 1)
+  }
+  return resolved
+}
+
+async function materializeFileValue(raw: string, key: string): Promise<string | null> {
+  if (!raw || raw.includes('\0') || /[\r\n]/.test(raw)) return null
+  const classified = classifyValue(raw)
+  if (classified.kind === 'literal') return classified.value
+  if (classified.kind === 'op') return readOp(classified.ref, key)
+  return null
+}
+
+async function envFileContext(cwd: string, schemaFile: string): Promise<EnvFiles> {
+  const projectRoot = resolve(cwd)
+  const schemaPath = resolve(projectRoot, schemaFile)
+  if (!isInside(projectRoot, schemaPath)) {
+    throw new EnvError('The schema file must stay inside the project.', 1)
+  }
+  const directory = dirname(schemaPath)
+  if (!isInside(projectRoot, directory)) {
+    throw new EnvError('The schema file must stay inside the project.', 1)
+  }
+  const current = await currentEnvironment(projectRoot, directory, schemaPath)
+  const names = ['.env', '.env.local']
+  if (current) names.push(`.env.${current}`, `.env.${current}.local`)
+  return { projectRoot, directory, names, lookedIn: lookedIn(names) }
+}
+
+async function readFromEnvFiles(
+  files: EnvFiles,
+  key: string,
+): Promise<{ raw: string; file: string } | null> {
+  const hits = await Promise.all(
+    files.names.map(async (file) => ({
+      file,
+      raw: await readOneKey(files.projectRoot, files.directory, file, key),
+    })),
+  )
+  let picked: { raw: string; file: string } | null = null
+  for (const hit of hits) {
+    if (hit.raw === undefined) continue
+    picked = { raw: hit.raw, file: hit.file }
+  }
+  return picked
+}
+
+// Later files win. A blank assignment does not override an earlier value.
+// Only `key` is kept; every other assignment on a line is discarded.
+async function readOneKey(
+  projectRoot: string,
+  directory: string,
+  fileName: string,
+  key: string,
+): Promise<string | undefined> {
+  if (!isEnvFileName(fileName)) throw new EnvError('The env file name is not usable.', 1)
+  if (!ENV_KEY.test(key)) throw new EnvError('The environment variable name is not usable.', 1)
+  const absolute = resolve(directory, fileName)
+  if (!isInside(projectRoot, absolute)) {
+    throw new EnvError(`${fileName} must stay inside the project.`, 1)
+  }
+  let real = absolute
+  try {
+    real = await realpath(absolute)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw new EnvError(`Could not read ${fileName}.`, 1)
+  }
+  if (!isInside(projectRoot, real)) {
+    throw new EnvError(`${fileName} must stay inside the project.`, 1)
+  }
+  let info: { isFile: () => boolean; size: number }
+  try {
+    info = await stat(real)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw new EnvError(`Could not read ${fileName}.`, 1)
+  }
+  if (!info.isFile()) throw new EnvError(`${fileName} is not a file.`, 1)
+  if (info.size > 1_000_000) throw new EnvError(`${fileName} is too large to read.`, 1)
+  return readKeyFromStream(real, fileName, key)
+}
+
+async function readKeyFromStream(
+  realPath: string,
+  fileName: string,
+  key: string,
+): Promise<string | undefined> {
+  const stream = createReadStream(realPath, { encoding: 'utf8' })
+  const lines = createInterface({ input: stream, crlfDelay: Infinity })
+  let found: string | undefined
+  let failed: unknown
+  let finished = false
+  stream.on('error', (error: unknown) => {
+    failed = error
+  })
+  try {
+    for await (const line of lines) {
+      const cleaned = line.charCodeAt(0) === 0xfeff ? line.slice(1) : line
+      const value = valueOnLine(cleaned, key)
+      if (typeof value === 'string') found = value
+    }
+    finished = true
+  } catch (error) {
+    failed = error
+  } finally {
+    lines.close()
+    stream.destroy()
+  }
+  if (!finished) {
+    if (isMissing(failed)) return undefined
+    throw new EnvError(`Could not read ${fileName}.`, 1)
+  }
+  return found
+}
+
+// Returns the value only when this line assigns `key`. A longer name that
+// merely starts with `key` is ignored, and its value is not sliced off.
+function valueOnLine(line: string, key: string): string | undefined {
+  let trimmed = line.trim()
+  if (!trimmed || trimmed.startsWith('#')) return undefined
+  if (trimmed.startsWith('export ')) trimmed = trimmed.slice('export '.length).trimStart()
+  if (!trimmed.startsWith(key)) return undefined
+  const boundary = trimmed.charAt(key.length)
+  if (boundary !== '=' && boundary !== ' ' && boundary !== '\t') return undefined
+  const after = trimmed.slice(key.length).trimStart()
+  if (!after.startsWith('=')) return undefined
+  const parsed = parseRhs(after.slice(1))
+  if (parsed === null) return undefined
+  return parsed
+}
+
+function parseRhs(rhs: string): string | null {
+  const trimmed = rhs.trim()
+  if (!trimmed) return null
+  const quote = trimmed.charAt(0)
+  if (quote === '"' || quote === "'") {
+    const end = trimmed.indexOf(quote, 1)
+    if (end === -1) {
+      const rest = trimmed.slice(1).trim()
+      return rest.length > 0 ? rest : null
+    }
+    return trimmed.slice(1, end)
+  }
+  const commentAt = trimmed.search(/(?:^|\s)#/)
+  const bare = (commentAt === -1 ? trimmed : trimmed.slice(0, commentAt)).trim()
+  return bare.length > 0 ? bare : null
+}
+
+async function currentEnvironment(
+  projectRoot: string,
+  directory: string,
+  schemaPath: string,
+): Promise<string | null> {
+  const text = await readProjectText(projectRoot, schemaPath, 'the schema file')
+  if (!text) return null
+  const flag = currentEnvDecorator(headerText(text))
+  if (!flag) return null
+  if (flag.kind === 'literal') return flag.name
+  if (flag.name === 'VARLOCK_ENV') return tokenFromProcess('VARLOCK_ENV')
+  const fromProcess = tokenFromProcess(flag.name)
+  if (fromProcess) return fromProcess
+  if (processHasValue(flag.name)) return null
+  let resolved = plainEnvName(parseSchema(text).items.get(flag.name)?.raw ?? '')
+  for (const fileName of ['.env', '.env.local']) {
+    const raw = await readOneKey(projectRoot, directory, fileName, flag.name)
+    if (raw === undefined) continue
+    const token = plainEnvName(raw)
+    if (token) resolved = token
+  }
+  return resolved
+}
+
+function currentEnvDecorator(header: string): EnvFlag | null {
+  let found: EnvFlag | null = null
+  for (const match of header.matchAll(/@currentEnv\s*=\s*(\$?)([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const name = match[2]
+    if (!name || !ENV_NAME.test(name)) continue
+    found = match[1] === '$' ? { kind: 'var', name } : { kind: 'literal', name }
+  }
+  return found
+}
+
+function headerText(text: string): string {
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const lines: string[] = []
+  for (const line of source.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed && !trimmed.startsWith('#')) break
+    lines.push(line)
+  }
+  return lines.join('\n')
+}
+
+function plainEnvName(raw: string): string | null {
+  const parsed = parseRhs(raw)
+  if (!parsed || !ENV_NAME.test(parsed)) return null
+  return parsed
+}
+
+function tokenFromProcess(key: string): string | null {
+  if (!processHasValue(key)) return null
+  const value = envValue(process.env, key)
+  if (!value || !ENV_NAME.test(value)) return null
+  return value
+}
+
+function processHasValue(key: string): boolean {
+  return envValue(process.env, key) !== undefined
+}
+
+async function readProjectText(
+  projectRoot: string,
+  absolute: string,
+  label: string,
+): Promise<string | null> {
+  if (!isInside(projectRoot, absolute)) {
+    throw new EnvError(`${label} must stay inside the project.`, 1)
+  }
+  let real = absolute
+  try {
+    real = await realpath(absolute)
+  } catch (error) {
+    if (isMissing(error)) return null
+    throw new EnvError(`Could not read ${label}.`, 1)
+  }
+  if (!isInside(projectRoot, real)) {
+    throw new EnvError(`${label} must stay inside the project.`, 1)
+  }
+  let info: { isFile: () => boolean; size: number }
+  try {
+    info = await stat(real)
+  } catch (error) {
+    if (isMissing(error)) return null
+    throw new EnvError(`Could not read ${label}.`, 1)
+  }
+  if (!info.isFile()) throw new EnvError(`${label} is not a file.`, 1)
+  if (info.size > 1_000_000) throw new EnvError(`${label} is too large to read.`, 1)
+  const text = await readFile(real, 'utf8')
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+function isEnvFileName(fileName: string): boolean {
+  if (fileName === '.env' || fileName === '.env.local') return true
+  return /^\.env\.([A-Za-z0-9][A-Za-z0-9_-]{0,40})(\.local)?$/.test(fileName)
+}
+
+function lookedIn(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? '.env'
+  if (names.length === 2) return `${names[0]} or ${names[1]}`
+  const last = names[names.length - 1]
+  return `${names.slice(0, -1).join(', ')}, or ${last}`
 }
 
 function envValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
