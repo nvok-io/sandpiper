@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
+
+## 1.1.0 (2026-11-27)
+
+### Features
+
+* add minimal CLI entry point ([110b9bd](https://github.com/nvok-io/sandpiper/commit/110b9bd29bc41a80523a2c72bf94e683975bd9dc))
+* build and spawn migration commands ([785a832](https://github.com/nvok-io/sandpiper/commit/785a8320f7bd497092934fca7fbac3b131df2529))
+* detect the target project's tool and package manager ([9b5da44](https://github.com/nvok-io/sandpiper/commit/9b5da449804f6082719993aacf9ca56a6162be9b))
+* expand migrate with generate, review, and safety checks ([574aaea](https://github.com/nvok-io/sandpiper/commit/574aaead37f90b0d30e7f2f5f2350f1fca46af19))
+* initial commit ([316b13c](https://github.com/nvok-io/sandpiper/commit/316b13c1044df63f19589e0d098fb0ceded5e09a))
+* publish @nvok/sandpiper from version tags ([95fdebc](https://github.com/nvok-io/sandpiper/commit/95fdebc19c73c089e48cf2d0a5ebd2cca61333bf))
+* resolve staging and production database URLs ([9dfbb82](https://github.com/nvok-io/sandpiper/commit/9dfbb82412c563dd59c469b13f347db46d700dc3))
+* run database migrations against staging or production ([6e37324](https://github.com/nvok-io/sandpiper/commit/6e3732424721b24b5043d3eddd373f6e3e68e4ca))
+
+### Bug Fixes
+
+* do not wrap Payload's default command in varlock ([9902271](https://github.com/nvok-io/sandpiper/commit/9902271a3f2e3742b0a92606b58458205ac043e2))
+* ignore the generated changelog in format check ([88a3fa3](https://github.com/nvok-io/sandpiper/commit/88a3fa30d72ed3e6768fd385e00f52251bc49aa0))
+* keep an earlier env URL when a later file is quoted empty ([74e7f5a](https://github.com/nvok-io/sandpiper/commit/74e7f5a4eba949f5b2ab389853bfa311a4ec0b4c))
+* keep generate recoverable when the index is dirty ([29134c1](https://github.com/nvok-io/sandpiper/commit/29134c17fcbb033293dd415faead0d8efbf37b7e))
+* made warning text yellow ([91ad952](https://github.com/nvok-io/sandpiper/commit/91ad9520f5cd80d6473a4586707298b69bc4185e))
+* parse migration status from stdout only ([2331e65](https://github.com/nvok-io/sandpiper/commit/2331e652349b3ed43f8c9a76b262a736b9740ec9))
+* removed bin from gitignore ([a00d4dc](https://github.com/nvok-io/sandpiper/commit/a00d4dc807fba0174c1ec3d6daa6fa785b613eb6))
+* resolve blank schema URLs from env files after the target is chosen ([00df0ab](https://github.com/nvok-io/sandpiper/commit/00df0ab3aac37ece35279fef6ebb913d2f0f255e))
+* stop echoing the migration command ([88c9645](https://github.com/nvok-io/sandpiper/commit/88c9645a71a769d1ace6aa8b5e4faec30351ae8e))
+* use NPM_TOKEN for the first npm publish ([ba580ad](https://github.com/nvok-io/sandpiper/commit/ba580ad489afe71a7b53cc99f9c5c8e9de49add7))
