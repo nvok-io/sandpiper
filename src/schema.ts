@@ -560,13 +560,14 @@ async function readFromEnvFiles(
   )
   let picked: { raw: string; file: string } | null = null
   for (const hit of hits) {
-    if (hit.raw === undefined) continue
+    // A blank, including "", does not replace a value from an earlier file.
+    if (hit.raw === undefined || hit.raw.length === 0) continue
     picked = { raw: hit.raw, file: hit.file }
   }
   return picked
 }
 
-// Later files win. A blank assignment does not override an earlier value.
+// Later files win. A blank assignment, including "" or '', does not override an earlier value.
 // Only `key` is kept; every other assignment on a line is discarded.
 async function readOneKey(
   projectRoot: string,
@@ -647,7 +648,7 @@ function valueOnLine(line: string, key: string): string | undefined {
   const after = trimmed.slice(key.length).trimStart()
   if (!after.startsWith('=')) return undefined
   const parsed = parseRhs(after.slice(1))
-  if (parsed === null) return undefined
+  if (!parsed) return undefined
   return parsed
 }
 
@@ -661,7 +662,8 @@ function parseRhs(rhs: string): string | null {
       const rest = trimmed.slice(1).trim()
       return rest.length > 0 ? rest : null
     }
-    return trimmed.slice(1, end)
+    const inner = trimmed.slice(1, end).trim()
+    return inner.length > 0 ? inner : null
   }
   const commentAt = trimmed.search(/(?:^|\s)#/)
   const bare = (commentAt === -1 ? trimmed : trimmed.slice(0, commentAt)).trim()

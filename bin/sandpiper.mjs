@@ -26148,7 +26148,7 @@ async function readFromEnvFiles(files, key) {
 	})));
 	let picked = null;
 	for (const hit of hits) {
-		if (hit.raw === void 0) continue;
+		if (hit.raw === void 0 || hit.raw.length === 0) continue;
 		picked = {
 			raw: hit.raw,
 			file: hit.file
@@ -26220,7 +26220,7 @@ function valueOnLine(line, key) {
 	const after = trimmed.slice(key.length).trimStart();
 	if (!after.startsWith("=")) return void 0;
 	const parsed = parseRhs(after.slice(1));
-	if (parsed === null) return void 0;
+	if (!parsed) return void 0;
 	return parsed;
 }
 function parseRhs(rhs) {
@@ -26233,7 +26233,8 @@ function parseRhs(rhs) {
 			const rest = trimmed.slice(1).trim();
 			return rest.length > 0 ? rest : null;
 		}
-		return trimmed.slice(1, end);
+		const inner = trimmed.slice(1, end).trim();
+		return inner.length > 0 ? inner : null;
 	}
 	const commentAt = trimmed.search(/(?:^|\s)#/);
 	const bare = (commentAt === -1 ? trimmed : trimmed.slice(0, commentAt)).trim();
