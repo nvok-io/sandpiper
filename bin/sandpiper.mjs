@@ -5,13 +5,13 @@ import os, { constants } from "node:os";
 import tty from "node:tty";
 import { EventEmitter } from "node:events";
 import childProcess, { spawn, spawnSync } from "node:child_process";
-import path, { delimiter, join, resolve } from "node:path";
-import fs, { constants as constants$1, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import path, { delimiter, join, relative, resolve, sep } from "node:path";
+import fs, { constants as constants$1, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters, styleText } from "node:util";
+import { access, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import readline$2, * as readline from "node:readline";
-import { access, readFile, stat } from "node:fs/promises";
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -3457,6 +3457,4286 @@ new Command();
 // package.json
 var version = "1.0.0";
 var description = "Run database migrations from your local machine against the environment you choose.";
+// src/errors.ts
+var ProjectError = class extends Error {
+	exitCode = 1;
+	constructor(message) {
+		super(message);
+		this.name = "ProjectError";
+	}
+};
+var EnvError = class extends Error {
+	exitCode;
+	constructor(message, exitCode = 1) {
+		super(message);
+		this.name = "EnvError";
+		this.exitCode = exitCode;
+	}
+};
+var FlowStop = class extends Error {
+	exitCode;
+	constructor(message, exitCode = 1) {
+		super(message);
+		this.name = "FlowStop";
+		this.exitCode = exitCode;
+	}
+};
+// src/command.ts
+const DRIZZLE_STATUS_WARNING = "Drizzle has no database status command. This checks migration files for conflicts and does not query the database.";
+const SUPABASE_SCRIPT_WARNING = "This script is not passed the selected URL. The Supabase CLI reads --remote, not DATABASE_URL, so the script uses whatever target it already has.";
+const NO_COMMAND$1 = "No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.";
+function buildCommand(input) {
+	const warnings = [];
+	if (input.script && supabaseScriptNeedsWarning(input)) warnings.push(SUPABASE_SCRIPT_WARNING);
+	const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings);
+	return {
+		argv: shouldWrapVarlock(input) ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command,
+		warnings
+	};
+}
+function shouldWrapVarlock(input) {
+	if (!input.hasVarlock) return false;
+	if (input.script?.command.includes("varlock")) return false;
+	if (input.script === null && input.tool === "payload") return false;
+	return true;
+}
+function supabaseScriptNeedsWarning(input) {
+	const command = input.script?.command ?? "";
+	return input.tool === "supabase" || input.supabasePackage || command.includes("supabase");
+}
+function scriptArgv(input, script) {
+	return runScript(input.packageManager, input.yarnMajor, script.name, []);
+}
+function defaultArgv(input, warnings) {
+	switch (input.tool) {
+		case "prisma": return runBinary(input.packageManager, input.yarnMajor, "prisma", prismaArgs(requirePrismaMajor(input.prismaMajor, input.packageManager), input.action, input.url));
+		case "drizzle":
+			if (input.action === "status") warnings.push(DRIZZLE_STATUS_WARNING);
+			return runBinary(input.packageManager, input.yarnMajor, "drizzle-kit", drizzleArgs(input.action, input.url));
+		case "payload": return payloadArgv(input);
+		case "supabase": return supabaseArgv(input);
+		case null: throw new Error(NO_COMMAND$1);
+		default: return assertNever$1(input.tool);
+	}
+}
+function requirePrismaMajor(major, packageManager) {
+	if (major === null || !Number.isInteger(major) || major < 0) throw new Error(`Prisma was detected, but the prisma CLI version could not be read. Install dependencies with ${packageManager} and try again.`);
+	return major;
+}
+function prismaArgs(major, action, url) {
+	if (major >= 8) {
+		if (action === "status") return [
+			"migration",
+			"status",
+			"--db",
+			url
+		];
+		return [
+			"db",
+			"migrate",
+			"--db",
+			url,
+			"--no-advance-ref"
+		];
+	}
+	if (action === "status") return ["migrate", "status"];
+	return ["migrate", "deploy"];
+}
+function drizzleArgs(action, url) {
+	if (action === "status") return ["check"];
+	return [
+		"migrate",
+		"--url",
+		url
+	];
+}
+function payloadArgv(input) {
+	const argument = input.action === "status" ? "migrate:status" : "migrate";
+	return invokePayload(input.packageManager, input.yarnMajor, input.payloadScript, [argument]);
+}
+function invokeScript(packageManager, yarnMajor, script, args = []) {
+	return runScript(packageManager, yarnMajor, script, args);
+}
+function invokePayload(packageManager, yarnMajor, payloadScript, args) {
+	if (payloadScript !== null && payloadScript.trim() !== "") return runScript(packageManager, yarnMajor, "payload", args);
+	return runBinary(packageManager, yarnMajor, "payload", args);
+}
+function supabaseArgv(input) {
+	const args = input.action === "status" ? [
+		"migration",
+		"list",
+		`--remote=${input.url}`
+	] : [
+		"db",
+		"push",
+		`--remote=${input.url}`,
+		"--yes"
+	];
+	if (input.supabasePackage) return runBinary(input.packageManager, input.yarnMajor, "supabase", args);
+	return ["supabase", ...args];
+}
+function runScript(packageManager, yarnMajor, script, args) {
+	switch (packageManager) {
+		case "pnpm": return args.length > 0 ? [
+			"pnpm",
+			"run",
+			"--silent",
+			script,
+			"--",
+			...args
+		] : [
+			"pnpm",
+			"run",
+			"--silent",
+			script
+		];
+		case "npm": return args.length > 0 ? [
+			"npm",
+			"run",
+			"--silent",
+			script,
+			"--",
+			...args
+		] : [
+			"npm",
+			"run",
+			"--silent",
+			script
+		];
+		case "yarn": return yarnArgv(yarnMajor, args.length > 0 ? [script, ...args] : ["run", script]);
+		case "bun": return [
+			"bun",
+			"run",
+			"--silent",
+			script,
+			...args
+		];
+		default: return assertNever$1(packageManager);
+	}
+}
+function runBinary(packageManager, yarnMajor, bin, args) {
+	switch (packageManager) {
+		case "pnpm": return [
+			"pnpm",
+			"exec",
+			"--",
+			bin,
+			...args
+		];
+		case "npm": return [
+			"npm",
+			"exec",
+			"--",
+			bin,
+			...args
+		];
+		case "yarn":
+			if (yarnMajor === 2) return [
+				"yarn",
+				"exec",
+				"--",
+				bin,
+				...args
+			];
+			return yarnArgv(yarnMajor, [
+				"run",
+				bin,
+				...args
+			]);
+		case "bun": return [
+			"bunx",
+			bin,
+			...args
+		];
+		default: return assertNever$1(packageManager);
+	}
+}
+function wrapVarlock(packageManager, yarnMajor, command) {
+	switch (packageManager) {
+		case "pnpm": return [
+			"pnpm",
+			"exec",
+			"--",
+			"varlock",
+			"run",
+			"--",
+			...command
+		];
+		case "npm": return [
+			"npm",
+			"exec",
+			"--",
+			"varlock",
+			"run",
+			"--",
+			...command
+		];
+		case "yarn":
+			if (yarnMajor === 2) return [
+				"yarn",
+				"exec",
+				"--",
+				"varlock",
+				"run",
+				"--",
+				...command
+			];
+			return yarnArgv(yarnMajor, [
+				"run",
+				"varlock",
+				"run",
+				"--",
+				...command
+			]);
+		case "bun": return [
+			"bunx",
+			"varlock",
+			"run",
+			"--",
+			...command
+		];
+		default: return assertNever$1(packageManager);
+	}
+}
+function yarnArgv(yarnMajor, args) {
+	if (yarnMajor === 2) return ["yarn", ...args];
+	return [
+		"yarn",
+		"--silent",
+		...args
+	];
+}
+function assertNever$1(value) {
+	throw new Error(`Unexpected value: ${String(value)}`);
+}
+// node_modules/.pnpm/mimic-function@5.0.1/node_modules/mimic-function/index.js
+const copyProperty = (to, from, property, ignoreNonConfigurable) => {
+	if (property === "length" || property === "prototype") return;
+	if (property === "arguments" || property === "caller") return;
+	const toDescriptor = Object.getOwnPropertyDescriptor(to, property);
+	const fromDescriptor = Object.getOwnPropertyDescriptor(from, property);
+	if (!canCopyProperty(toDescriptor, fromDescriptor) && ignoreNonConfigurable) return;
+	Object.defineProperty(to, property, fromDescriptor);
+};
+const canCopyProperty = function(toDescriptor, fromDescriptor) {
+	return toDescriptor === void 0 || toDescriptor.configurable || toDescriptor.writable === fromDescriptor.writable && toDescriptor.enumerable === fromDescriptor.enumerable && toDescriptor.configurable === fromDescriptor.configurable && (toDescriptor.writable || toDescriptor.value === fromDescriptor.value);
+};
+const changePrototype = (to, from) => {
+	const fromPrototype = Object.getPrototypeOf(from);
+	if (fromPrototype === Object.getPrototypeOf(to)) return;
+	Object.setPrototypeOf(to, fromPrototype);
+};
+const wrappedToString = (withName, fromBody) => `/* Wrapped ${withName}*/\n${fromBody}`;
+const toStringDescriptor = Object.getOwnPropertyDescriptor(Function.prototype, "toString");
+const toStringName = Object.getOwnPropertyDescriptor(Function.prototype.toString, "name");
+const changeToString = (to, from, name) => {
+	const withName = name === "" ? "" : `with ${name.trim()}() `;
+	const newToString = wrappedToString.bind(null, withName, from.toString());
+	Object.defineProperty(newToString, "name", toStringName);
+	const { writable, enumerable, configurable } = toStringDescriptor;
+	Object.defineProperty(to, "toString", {
+		value: newToString,
+		writable,
+		enumerable,
+		configurable
+	});
+};
+function mimicFunction(to, from, { ignoreNonConfigurable = false } = {}) {
+	const { name } = to;
+	for (const property of Reflect.ownKeys(from)) copyProperty(to, from, property, ignoreNonConfigurable);
+	changePrototype(to, from);
+	changeToString(to, from, name);
+	return to;
+}
+// node_modules/.pnpm/onetime@7.0.0/node_modules/onetime/index.js
+const calledFunctions = /* @__PURE__ */ new WeakMap();
+const onetime = (function_, options = {}) => {
+	if (typeof function_ !== "function") throw new TypeError("Expected a function");
+	let returnValue;
+	let callCount = 0;
+	const functionName = function_.displayName || function_.name || "<anonymous>";
+	const onetime = function(...arguments_) {
+		calledFunctions.set(onetime, ++callCount);
+		if (callCount === 1) {
+			returnValue = function_.apply(this, arguments_);
+			function_ = void 0;
+		} else if (options.throw === true) throw new Error(`Function \`${functionName}\` can only be called once`);
+		return returnValue;
+	};
+	mimicFunction(onetime, function_);
+	calledFunctions.set(onetime, callCount);
+	return onetime;
+};
+onetime.callCount = (function_) => {
+	if (!calledFunctions.has(function_)) throw new Error(`The given function \`${function_.name}\` is not wrapped by the \`onetime\` package`);
+	return calledFunctions.get(function_);
+};
+// node_modules/.pnpm/signal-exit@4.1.0/node_modules/signal-exit/dist/mjs/signals.js
+/**
+* This is not the set of all possible signals.
+*
+* It IS, however, the set of all signals that trigger
+* an exit on either Linux or BSD systems.  Linux is a
+* superset of the signal names supported on BSD, and
+* the unknown signals just fail to register, so we can
+* catch that easily enough.
+*
+* Windows signals are a different set, since there are
+* signals that terminate Windows processes, but don't
+* terminate (or don't even exist) on Posix systems.
+*
+* Don't bother with SIGKILL.  It's uncatchable, which
+* means that we can't fire any callbacks anyway.
+*
+* If a user does happen to register a handler on a non-
+* fatal signal like SIGWINCH or something, and then
+* exit, it'll end up firing `process.emit('exit')`, so
+* the handler will be fired anyway.
+*
+* SIGBUS, SIGFPE, SIGSEGV and SIGILL, when not raised
+* artificially, inherently leave the process in a
+* state from which it is not safe to try and enter JS
+* listeners.
+*/
+const signals = [];
+signals.push("SIGHUP", "SIGINT", "SIGTERM");
+if (process.platform !== "win32") signals.push("SIGALRM", "SIGABRT", "SIGVTALRM", "SIGXCPU", "SIGXFSZ", "SIGUSR2", "SIGTRAP", "SIGSYS", "SIGQUIT", "SIGIOT");
+if (process.platform === "linux") signals.push("SIGIO", "SIGPOLL", "SIGPWR", "SIGSTKFLT");
+// node_modules/.pnpm/signal-exit@4.1.0/node_modules/signal-exit/dist/mjs/index.js
+const processOk = (process) => !!process && typeof process === "object" && typeof process.removeListener === "function" && typeof process.emit === "function" && typeof process.reallyExit === "function" && typeof process.listeners === "function" && typeof process.kill === "function" && typeof process.pid === "number" && typeof process.on === "function";
+const kExitEmitter = Symbol.for("signal-exit emitter");
+const global = globalThis;
+const ObjectDefineProperty = Object.defineProperty.bind(Object);
+var Emitter = class {
+	emitted = {
+		afterExit: false,
+		exit: false
+	};
+	listeners = {
+		afterExit: [],
+		exit: []
+	};
+	count = 0;
+	id = Math.random();
+	constructor() {
+		if (global[kExitEmitter]) return global[kExitEmitter];
+		ObjectDefineProperty(global, kExitEmitter, {
+			value: this,
+			writable: false,
+			enumerable: false,
+			configurable: false
+		});
+	}
+	on(ev, fn) {
+		this.listeners[ev].push(fn);
+	}
+	removeListener(ev, fn) {
+		const list = this.listeners[ev];
+		const i = list.indexOf(fn);
+		/* c8 ignore start */
+		if (i === -1) return;
+		/* c8 ignore stop */
+		if (i === 0 && list.length === 1) list.length = 0;
+		else list.splice(i, 1);
+	}
+	emit(ev, code, signal) {
+		if (this.emitted[ev]) return false;
+		this.emitted[ev] = true;
+		let ret = false;
+		for (const fn of this.listeners[ev]) ret = fn(code, signal) === true || ret;
+		if (ev === "exit") ret = this.emit("afterExit", code, signal) || ret;
+		return ret;
+	}
+};
+var SignalExitBase = class {};
+const signalExitWrap = (handler) => {
+	return {
+		onExit(cb, opts) {
+			return handler.onExit(cb, opts);
+		},
+		load() {
+			return handler.load();
+		},
+		unload() {
+			return handler.unload();
+		}
+	};
+};
+var SignalExitFallback = class extends SignalExitBase {
+	onExit() {
+		return () => {};
+	}
+	load() {}
+	unload() {}
+};
+var SignalExit = class extends SignalExitBase {
+	/* c8 ignore start */
+	#hupSig = process$1.platform === "win32" ? "SIGINT" : "SIGHUP";
+	/* c8 ignore stop */
+	#emitter = new Emitter();
+	#process;
+	#originalProcessEmit;
+	#originalProcessReallyExit;
+	#sigListeners = {};
+	#loaded = false;
+	constructor(process) {
+		super();
+		this.#process = process;
+		this.#sigListeners = {};
+		for (const sig of signals) this.#sigListeners[sig] = () => {
+			const listeners = this.#process.listeners(sig);
+			let { count } = this.#emitter;
+			/* c8 ignore start */
+			const p = process;
+			if (typeof p.__signal_exit_emitter__ === "object" && typeof p.__signal_exit_emitter__.count === "number") count += p.__signal_exit_emitter__.count;
+			/* c8 ignore stop */
+			if (listeners.length === count) {
+				this.unload();
+				const ret = this.#emitter.emit("exit", null, sig);
+				/* c8 ignore start */
+				const s = sig === "SIGHUP" ? this.#hupSig : sig;
+				if (!ret) process.kill(process.pid, s);
+			}
+		};
+		this.#originalProcessReallyExit = process.reallyExit;
+		this.#originalProcessEmit = process.emit;
+	}
+	onExit(cb, opts) {
+		/* c8 ignore start */
+		if (!processOk(this.#process)) return () => {};
+		/* c8 ignore stop */
+		if (this.#loaded === false) this.load();
+		const ev = opts?.alwaysLast ? "afterExit" : "exit";
+		this.#emitter.on(ev, cb);
+		return () => {
+			this.#emitter.removeListener(ev, cb);
+			if (this.#emitter.listeners["exit"].length === 0 && this.#emitter.listeners["afterExit"].length === 0) this.unload();
+		};
+	}
+	load() {
+		if (this.#loaded) return;
+		this.#loaded = true;
+		this.#emitter.count += 1;
+		for (const sig of signals) try {
+			const fn = this.#sigListeners[sig];
+			if (fn) this.#process.on(sig, fn);
+		} catch (_) {}
+		this.#process.emit = (ev, ...a) => {
+			return this.#processEmit(ev, ...a);
+		};
+		this.#process.reallyExit = (code) => {
+			return this.#processReallyExit(code);
+		};
+	}
+	unload() {
+		if (!this.#loaded) return;
+		this.#loaded = false;
+		signals.forEach((sig) => {
+			const listener = this.#sigListeners[sig];
+			/* c8 ignore start */
+			if (!listener) throw new Error("Listener not defined for signal: " + sig);
+			/* c8 ignore stop */
+			try {
+				this.#process.removeListener(sig, listener);
+			} catch (_) {}
+			/* c8 ignore stop */
+		});
+		this.#process.emit = this.#originalProcessEmit;
+		this.#process.reallyExit = this.#originalProcessReallyExit;
+		this.#emitter.count -= 1;
+	}
+	#processReallyExit(code) {
+		/* c8 ignore start */
+		if (!processOk(this.#process)) return 0;
+		this.#process.exitCode = code || 0;
+		/* c8 ignore stop */
+		this.#emitter.emit("exit", this.#process.exitCode, null);
+		return this.#originalProcessReallyExit.call(this.#process, this.#process.exitCode);
+	}
+	#processEmit(ev, ...args) {
+		const og = this.#originalProcessEmit;
+		if (ev === "exit" && processOk(this.#process)) {
+			if (typeof args[0] === "number") this.#process.exitCode = args[0];
+			/* c8 ignore start */
+			const ret = og.call(this.#process, ev, ...args);
+			/* c8 ignore start */
+			this.#emitter.emit("exit", this.#process.exitCode, null);
+			/* c8 ignore stop */
+			return ret;
+		} else return og.call(this.#process, ev, ...args);
+	}
+};
+const process$1 = globalThis.process;
+const { onExit, load, unload } = signalExitWrap(processOk(process$1) ? new SignalExit(process$1) : new SignalExitFallback());
+// node_modules/.pnpm/restore-cursor@5.1.0/node_modules/restore-cursor/index.js
+const terminal = process$2.stderr.isTTY ? process$2.stderr : process$2.stdout.isTTY ? process$2.stdout : void 0;
+const restoreCursor = terminal ? onetime(() => {
+	onExit(() => {
+		terminal.write("\x1B[?25h");
+	}, { alwaysLast: true });
+}) : () => {};
+// node_modules/.pnpm/cli-cursor@5.0.0/node_modules/cli-cursor/index.js
+let isHidden = false;
+const cliCursor = {};
+cliCursor.show = (writableStream = process$2.stderr) => {
+	if (!writableStream.isTTY) return;
+	isHidden = false;
+	writableStream.write("\x1B[?25h");
+};
+cliCursor.hide = (writableStream = process$2.stderr) => {
+	if (!writableStream.isTTY) return;
+	restoreCursor();
+	isHidden = true;
+	writableStream.write("\x1B[?25l");
+};
+cliCursor.toggle = (force, writableStream) => {
+	if (force !== void 0) isHidden = force;
+	if (isHidden) cliCursor.show(writableStream);
+	else cliCursor.hide(writableStream);
+};
+// node_modules/.pnpm/cli-spinners@3.4.0/node_modules/cli-spinners/spinners.json
+var spinners_default = {
+	dots: {
+		"interval": 80,
+		"frames": [
+			"⠋",
+			"⠙",
+			"⠹",
+			"⠸",
+			"⠼",
+			"⠴",
+			"⠦",
+			"⠧",
+			"⠇",
+			"⠏"
+		]
+	},
+	dots2: {
+		"interval": 80,
+		"frames": [
+			"⣾",
+			"⣽",
+			"⣻",
+			"⢿",
+			"⡿",
+			"⣟",
+			"⣯",
+			"⣷"
+		]
+	},
+	dots3: {
+		"interval": 80,
+		"frames": [
+			"⠋",
+			"⠙",
+			"⠚",
+			"⠞",
+			"⠖",
+			"⠦",
+			"⠴",
+			"⠲",
+			"⠳",
+			"⠓"
+		]
+	},
+	dots4: {
+		"interval": 80,
+		"frames": [
+			"⠄",
+			"⠆",
+			"⠇",
+			"⠋",
+			"⠙",
+			"⠸",
+			"⠰",
+			"⠠",
+			"⠰",
+			"⠸",
+			"⠙",
+			"⠋",
+			"⠇",
+			"⠆"
+		]
+	},
+	dots5: {
+		"interval": 80,
+		"frames": [
+			"⠋",
+			"⠙",
+			"⠚",
+			"⠒",
+			"⠂",
+			"⠂",
+			"⠒",
+			"⠲",
+			"⠴",
+			"⠦",
+			"⠖",
+			"⠒",
+			"⠐",
+			"⠐",
+			"⠒",
+			"⠓",
+			"⠋"
+		]
+	},
+	dots6: {
+		"interval": 80,
+		"frames": [
+			"⠁",
+			"⠉",
+			"⠙",
+			"⠚",
+			"⠒",
+			"⠂",
+			"⠂",
+			"⠒",
+			"⠲",
+			"⠴",
+			"⠤",
+			"⠄",
+			"⠄",
+			"⠤",
+			"⠴",
+			"⠲",
+			"⠒",
+			"⠂",
+			"⠂",
+			"⠒",
+			"⠚",
+			"⠙",
+			"⠉",
+			"⠁"
+		]
+	},
+	dots7: {
+		"interval": 80,
+		"frames": [
+			"⠈",
+			"⠉",
+			"⠋",
+			"⠓",
+			"⠒",
+			"⠐",
+			"⠐",
+			"⠒",
+			"⠖",
+			"⠦",
+			"⠤",
+			"⠠",
+			"⠠",
+			"⠤",
+			"⠦",
+			"⠖",
+			"⠒",
+			"⠐",
+			"⠐",
+			"⠒",
+			"⠓",
+			"⠋",
+			"⠉",
+			"⠈"
+		]
+	},
+	dots8: {
+		"interval": 80,
+		"frames": [
+			"⠁",
+			"⠁",
+			"⠉",
+			"⠙",
+			"⠚",
+			"⠒",
+			"⠂",
+			"⠂",
+			"⠒",
+			"⠲",
+			"⠴",
+			"⠤",
+			"⠄",
+			"⠄",
+			"⠤",
+			"⠠",
+			"⠠",
+			"⠤",
+			"⠦",
+			"⠖",
+			"⠒",
+			"⠐",
+			"⠐",
+			"⠒",
+			"⠓",
+			"⠋",
+			"⠉",
+			"⠈",
+			"⠈"
+		]
+	},
+	dots9: {
+		"interval": 80,
+		"frames": [
+			"⢹",
+			"⢺",
+			"⢼",
+			"⣸",
+			"⣇",
+			"⡧",
+			"⡗",
+			"⡏"
+		]
+	},
+	dots10: {
+		"interval": 80,
+		"frames": [
+			"⢄",
+			"⢂",
+			"⢁",
+			"⡁",
+			"⡈",
+			"⡐",
+			"⡠"
+		]
+	},
+	dots11: {
+		"interval": 100,
+		"frames": [
+			"⠁",
+			"⠂",
+			"⠄",
+			"⡀",
+			"⢀",
+			"⠠",
+			"⠐",
+			"⠈"
+		]
+	},
+	dots12: {
+		"interval": 80,
+		"frames": [
+			"⢀⠀",
+			"⡀⠀",
+			"⠄⠀",
+			"⢂⠀",
+			"⡂⠀",
+			"⠅⠀",
+			"⢃⠀",
+			"⡃⠀",
+			"⠍⠀",
+			"⢋⠀",
+			"⡋⠀",
+			"⠍⠁",
+			"⢋⠁",
+			"⡋⠁",
+			"⠍⠉",
+			"⠋⠉",
+			"⠋⠉",
+			"⠉⠙",
+			"⠉⠙",
+			"⠉⠩",
+			"⠈⢙",
+			"⠈⡙",
+			"⢈⠩",
+			"⡀⢙",
+			"⠄⡙",
+			"⢂⠩",
+			"⡂⢘",
+			"⠅⡘",
+			"⢃⠨",
+			"⡃⢐",
+			"⠍⡐",
+			"⢋⠠",
+			"⡋⢀",
+			"⠍⡁",
+			"⢋⠁",
+			"⡋⠁",
+			"⠍⠉",
+			"⠋⠉",
+			"⠋⠉",
+			"⠉⠙",
+			"⠉⠙",
+			"⠉⠩",
+			"⠈⢙",
+			"⠈⡙",
+			"⠈⠩",
+			"⠀⢙",
+			"⠀⡙",
+			"⠀⠩",
+			"⠀⢘",
+			"⠀⡘",
+			"⠀⠨",
+			"⠀⢐",
+			"⠀⡐",
+			"⠀⠠",
+			"⠀⢀",
+			"⠀⡀"
+		]
+	},
+	dots13: {
+		"interval": 80,
+		"frames": [
+			"⣼",
+			"⣹",
+			"⢻",
+			"⠿",
+			"⡟",
+			"⣏",
+			"⣧",
+			"⣶"
+		]
+	},
+	dots14: {
+		"interval": 80,
+		"frames": [
+			"⠉⠉",
+			"⠈⠙",
+			"⠀⠹",
+			"⠀⢸",
+			"⠀⣰",
+			"⢀⣠",
+			"⣀⣀",
+			"⣄⡀",
+			"⣆⠀",
+			"⡇⠀",
+			"⠏⠀",
+			"⠋⠁"
+		]
+	},
+	dots8Bit: {
+		"interval": 80,
+		"frames": [
+			"⠀",
+			"⠁",
+			"⠂",
+			"⠃",
+			"⠄",
+			"⠅",
+			"⠆",
+			"⠇",
+			"⡀",
+			"⡁",
+			"⡂",
+			"⡃",
+			"⡄",
+			"⡅",
+			"⡆",
+			"⡇",
+			"⠈",
+			"⠉",
+			"⠊",
+			"⠋",
+			"⠌",
+			"⠍",
+			"⠎",
+			"⠏",
+			"⡈",
+			"⡉",
+			"⡊",
+			"⡋",
+			"⡌",
+			"⡍",
+			"⡎",
+			"⡏",
+			"⠐",
+			"⠑",
+			"⠒",
+			"⠓",
+			"⠔",
+			"⠕",
+			"⠖",
+			"⠗",
+			"⡐",
+			"⡑",
+			"⡒",
+			"⡓",
+			"⡔",
+			"⡕",
+			"⡖",
+			"⡗",
+			"⠘",
+			"⠙",
+			"⠚",
+			"⠛",
+			"⠜",
+			"⠝",
+			"⠞",
+			"⠟",
+			"⡘",
+			"⡙",
+			"⡚",
+			"⡛",
+			"⡜",
+			"⡝",
+			"⡞",
+			"⡟",
+			"⠠",
+			"⠡",
+			"⠢",
+			"⠣",
+			"⠤",
+			"⠥",
+			"⠦",
+			"⠧",
+			"⡠",
+			"⡡",
+			"⡢",
+			"⡣",
+			"⡤",
+			"⡥",
+			"⡦",
+			"⡧",
+			"⠨",
+			"⠩",
+			"⠪",
+			"⠫",
+			"⠬",
+			"⠭",
+			"⠮",
+			"⠯",
+			"⡨",
+			"⡩",
+			"⡪",
+			"⡫",
+			"⡬",
+			"⡭",
+			"⡮",
+			"⡯",
+			"⠰",
+			"⠱",
+			"⠲",
+			"⠳",
+			"⠴",
+			"⠵",
+			"⠶",
+			"⠷",
+			"⡰",
+			"⡱",
+			"⡲",
+			"⡳",
+			"⡴",
+			"⡵",
+			"⡶",
+			"⡷",
+			"⠸",
+			"⠹",
+			"⠺",
+			"⠻",
+			"⠼",
+			"⠽",
+			"⠾",
+			"⠿",
+			"⡸",
+			"⡹",
+			"⡺",
+			"⡻",
+			"⡼",
+			"⡽",
+			"⡾",
+			"⡿",
+			"⢀",
+			"⢁",
+			"⢂",
+			"⢃",
+			"⢄",
+			"⢅",
+			"⢆",
+			"⢇",
+			"⣀",
+			"⣁",
+			"⣂",
+			"⣃",
+			"⣄",
+			"⣅",
+			"⣆",
+			"⣇",
+			"⢈",
+			"⢉",
+			"⢊",
+			"⢋",
+			"⢌",
+			"⢍",
+			"⢎",
+			"⢏",
+			"⣈",
+			"⣉",
+			"⣊",
+			"⣋",
+			"⣌",
+			"⣍",
+			"⣎",
+			"⣏",
+			"⢐",
+			"⢑",
+			"⢒",
+			"⢓",
+			"⢔",
+			"⢕",
+			"⢖",
+			"⢗",
+			"⣐",
+			"⣑",
+			"⣒",
+			"⣓",
+			"⣔",
+			"⣕",
+			"⣖",
+			"⣗",
+			"⢘",
+			"⢙",
+			"⢚",
+			"⢛",
+			"⢜",
+			"⢝",
+			"⢞",
+			"⢟",
+			"⣘",
+			"⣙",
+			"⣚",
+			"⣛",
+			"⣜",
+			"⣝",
+			"⣞",
+			"⣟",
+			"⢠",
+			"⢡",
+			"⢢",
+			"⢣",
+			"⢤",
+			"⢥",
+			"⢦",
+			"⢧",
+			"⣠",
+			"⣡",
+			"⣢",
+			"⣣",
+			"⣤",
+			"⣥",
+			"⣦",
+			"⣧",
+			"⢨",
+			"⢩",
+			"⢪",
+			"⢫",
+			"⢬",
+			"⢭",
+			"⢮",
+			"⢯",
+			"⣨",
+			"⣩",
+			"⣪",
+			"⣫",
+			"⣬",
+			"⣭",
+			"⣮",
+			"⣯",
+			"⢰",
+			"⢱",
+			"⢲",
+			"⢳",
+			"⢴",
+			"⢵",
+			"⢶",
+			"⢷",
+			"⣰",
+			"⣱",
+			"⣲",
+			"⣳",
+			"⣴",
+			"⣵",
+			"⣶",
+			"⣷",
+			"⢸",
+			"⢹",
+			"⢺",
+			"⢻",
+			"⢼",
+			"⢽",
+			"⢾",
+			"⢿",
+			"⣸",
+			"⣹",
+			"⣺",
+			"⣻",
+			"⣼",
+			"⣽",
+			"⣾",
+			"⣿"
+		]
+	},
+	dotsCircle: {
+		"interval": 80,
+		"frames": [
+			"⢎ ",
+			"⠎⠁",
+			"⠊⠑",
+			"⠈⠱",
+			" ⡱",
+			"⢀⡰",
+			"⢄⡠",
+			"⢆⡀"
+		]
+	},
+	sand: {
+		"interval": 80,
+		"frames": [
+			"⠁",
+			"⠂",
+			"⠄",
+			"⡀",
+			"⡈",
+			"⡐",
+			"⡠",
+			"⣀",
+			"⣁",
+			"⣂",
+			"⣄",
+			"⣌",
+			"⣔",
+			"⣤",
+			"⣥",
+			"⣦",
+			"⣮",
+			"⣶",
+			"⣷",
+			"⣿",
+			"⡿",
+			"⠿",
+			"⢟",
+			"⠟",
+			"⡛",
+			"⠛",
+			"⠫",
+			"⢋",
+			"⠋",
+			"⠍",
+			"⡉",
+			"⠉",
+			"⠑",
+			"⠡",
+			"⢁"
+		]
+	},
+	line: {
+		"interval": 130,
+		"frames": [
+			"-",
+			"\\",
+			"|",
+			"/"
+		]
+	},
+	line2: {
+		"interval": 100,
+		"frames": [
+			"⠂",
+			"-",
+			"–",
+			"—",
+			"–",
+			"-"
+		]
+	},
+	rollingLine: {
+		"interval": 80,
+		"frames": [
+			"/  ",
+			" - ",
+			" \\ ",
+			"  |",
+			"  |",
+			" \\ ",
+			" - ",
+			"/  "
+		]
+	},
+	pipe: {
+		"interval": 100,
+		"frames": [
+			"┤",
+			"┘",
+			"┴",
+			"└",
+			"├",
+			"┌",
+			"┬",
+			"┐"
+		]
+	},
+	simpleDots: {
+		"interval": 400,
+		"frames": [
+			".  ",
+			".. ",
+			"...",
+			"   "
+		]
+	},
+	simpleDotsScrolling: {
+		"interval": 200,
+		"frames": [
+			".  ",
+			".. ",
+			"...",
+			" ..",
+			"  .",
+			"   "
+		]
+	},
+	star: {
+		"interval": 70,
+		"frames": [
+			"✶",
+			"✸",
+			"✹",
+			"✺",
+			"✹",
+			"✷"
+		]
+	},
+	star2: {
+		"interval": 80,
+		"frames": [
+			"+",
+			"x",
+			"*"
+		]
+	},
+	flip: {
+		"interval": 70,
+		"frames": [
+			"_",
+			"_",
+			"_",
+			"-",
+			"`",
+			"`",
+			"'",
+			"´",
+			"-",
+			"_",
+			"_",
+			"_"
+		]
+	},
+	hamburger: {
+		"interval": 100,
+		"frames": [
+			"☱",
+			"☲",
+			"☴"
+		]
+	},
+	growVertical: {
+		"interval": 120,
+		"frames": [
+			"▁",
+			"▃",
+			"▄",
+			"▅",
+			"▆",
+			"▇",
+			"▆",
+			"▅",
+			"▄",
+			"▃"
+		]
+	},
+	growHorizontal: {
+		"interval": 120,
+		"frames": [
+			"▏",
+			"▎",
+			"▍",
+			"▌",
+			"▋",
+			"▊",
+			"▉",
+			"▊",
+			"▋",
+			"▌",
+			"▍",
+			"▎"
+		]
+	},
+	balloon: {
+		"interval": 140,
+		"frames": [
+			" ",
+			".",
+			"o",
+			"O",
+			"@",
+			"*",
+			" "
+		]
+	},
+	balloon2: {
+		"interval": 120,
+		"frames": [
+			".",
+			"o",
+			"O",
+			"°",
+			"O",
+			"o",
+			"."
+		]
+	},
+	noise: {
+		"interval": 100,
+		"frames": [
+			"▓",
+			"▒",
+			"░"
+		]
+	},
+	bounce: {
+		"interval": 120,
+		"frames": [
+			"⠁",
+			"⠂",
+			"⠄",
+			"⠂"
+		]
+	},
+	boxBounce: {
+		"interval": 120,
+		"frames": [
+			"▖",
+			"▘",
+			"▝",
+			"▗"
+		]
+	},
+	boxBounce2: {
+		"interval": 100,
+		"frames": [
+			"▌",
+			"▀",
+			"▐",
+			"▄"
+		]
+	},
+	triangle: {
+		"interval": 50,
+		"frames": [
+			"◢",
+			"◣",
+			"◤",
+			"◥"
+		]
+	},
+	binary: {
+		"interval": 80,
+		"frames": [
+			"010010",
+			"001100",
+			"100101",
+			"111010",
+			"111101",
+			"010111",
+			"101011",
+			"111000",
+			"110011",
+			"110101"
+		]
+	},
+	arc: {
+		"interval": 100,
+		"frames": [
+			"◜",
+			"◠",
+			"◝",
+			"◞",
+			"◡",
+			"◟"
+		]
+	},
+	circle: {
+		"interval": 120,
+		"frames": [
+			"◡",
+			"⊙",
+			"◠"
+		]
+	},
+	squareCorners: {
+		"interval": 180,
+		"frames": [
+			"◰",
+			"◳",
+			"◲",
+			"◱"
+		]
+	},
+	circleQuarters: {
+		"interval": 120,
+		"frames": [
+			"◴",
+			"◷",
+			"◶",
+			"◵"
+		]
+	},
+	circleHalves: {
+		"interval": 50,
+		"frames": [
+			"◐",
+			"◓",
+			"◑",
+			"◒"
+		]
+	},
+	squish: {
+		"interval": 100,
+		"frames": ["╫", "╪"]
+	},
+	toggle: {
+		"interval": 250,
+		"frames": ["⊶", "⊷"]
+	},
+	toggle2: {
+		"interval": 80,
+		"frames": ["▫", "▪"]
+	},
+	toggle3: {
+		"interval": 120,
+		"frames": ["□", "■"]
+	},
+	toggle4: {
+		"interval": 100,
+		"frames": [
+			"■",
+			"□",
+			"▪",
+			"▫"
+		]
+	},
+	toggle5: {
+		"interval": 100,
+		"frames": ["▮", "▯"]
+	},
+	toggle6: {
+		"interval": 300,
+		"frames": ["ဝ", "၀"]
+	},
+	toggle7: {
+		"interval": 80,
+		"frames": ["⦾", "⦿"]
+	},
+	toggle8: {
+		"interval": 100,
+		"frames": ["◍", "◌"]
+	},
+	toggle9: {
+		"interval": 100,
+		"frames": ["◉", "◎"]
+	},
+	toggle10: {
+		"interval": 100,
+		"frames": [
+			"㊂",
+			"㊀",
+			"㊁"
+		]
+	},
+	toggle11: {
+		"interval": 50,
+		"frames": ["⧇", "⧆"]
+	},
+	toggle12: {
+		"interval": 120,
+		"frames": ["☗", "☖"]
+	},
+	toggle13: {
+		"interval": 80,
+		"frames": [
+			"=",
+			"*",
+			"-"
+		]
+	},
+	arrow: {
+		"interval": 100,
+		"frames": [
+			"←",
+			"↖",
+			"↑",
+			"↗",
+			"→",
+			"↘",
+			"↓",
+			"↙"
+		]
+	},
+	arrow2: {
+		"interval": 80,
+		"frames": [
+			"⬆️ ",
+			"↗️ ",
+			"➡️ ",
+			"↘️ ",
+			"⬇️ ",
+			"↙️ ",
+			"⬅️ ",
+			"↖️ "
+		]
+	},
+	arrow3: {
+		"interval": 120,
+		"frames": [
+			"▹▹▹▹▹",
+			"▸▹▹▹▹",
+			"▹▸▹▹▹",
+			"▹▹▸▹▹",
+			"▹▹▹▸▹",
+			"▹▹▹▹▸"
+		]
+	},
+	bouncingBar: {
+		"interval": 80,
+		"frames": [
+			"[    ]",
+			"[=   ]",
+			"[==  ]",
+			"[=== ]",
+			"[====]",
+			"[ ===]",
+			"[  ==]",
+			"[   =]",
+			"[    ]",
+			"[   =]",
+			"[  ==]",
+			"[ ===]",
+			"[====]",
+			"[=== ]",
+			"[==  ]",
+			"[=   ]"
+		]
+	},
+	bouncingBall: {
+		"interval": 80,
+		"frames": [
+			"( ●    )",
+			"(  ●   )",
+			"(   ●  )",
+			"(    ● )",
+			"(     ●)",
+			"(    ● )",
+			"(   ●  )",
+			"(  ●   )",
+			"( ●    )",
+			"(●     )"
+		]
+	},
+	smiley: {
+		"interval": 200,
+		"frames": ["😄 ", "😝 "]
+	},
+	monkey: {
+		"interval": 300,
+		"frames": [
+			"🙈 ",
+			"🙈 ",
+			"🙉 ",
+			"🙊 "
+		]
+	},
+	hearts: {
+		"interval": 100,
+		"frames": [
+			"💛 ",
+			"💙 ",
+			"💜 ",
+			"💚 ",
+			"💗 "
+		]
+	},
+	clock: {
+		"interval": 100,
+		"frames": [
+			"🕛 ",
+			"🕐 ",
+			"🕑 ",
+			"🕒 ",
+			"🕓 ",
+			"🕔 ",
+			"🕕 ",
+			"🕖 ",
+			"🕗 ",
+			"🕘 ",
+			"🕙 ",
+			"🕚 "
+		]
+	},
+	earth: {
+		"interval": 180,
+		"frames": [
+			"🌍 ",
+			"🌎 ",
+			"🌏 "
+		]
+	},
+	material: {
+		"interval": 17,
+		"frames": [
+			"█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"███▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"████▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"███████▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"████████▁▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"██████████▁▁▁▁▁▁▁▁▁▁",
+			"███████████▁▁▁▁▁▁▁▁▁",
+			"█████████████▁▁▁▁▁▁▁",
+			"██████████████▁▁▁▁▁▁",
+			"██████████████▁▁▁▁▁▁",
+			"▁██████████████▁▁▁▁▁",
+			"▁██████████████▁▁▁▁▁",
+			"▁██████████████▁▁▁▁▁",
+			"▁▁██████████████▁▁▁▁",
+			"▁▁▁██████████████▁▁▁",
+			"▁▁▁▁█████████████▁▁▁",
+			"▁▁▁▁██████████████▁▁",
+			"▁▁▁▁██████████████▁▁",
+			"▁▁▁▁▁██████████████▁",
+			"▁▁▁▁▁██████████████▁",
+			"▁▁▁▁▁██████████████▁",
+			"▁▁▁▁▁▁██████████████",
+			"▁▁▁▁▁▁██████████████",
+			"▁▁▁▁▁▁▁█████████████",
+			"▁▁▁▁▁▁▁█████████████",
+			"▁▁▁▁▁▁▁▁████████████",
+			"▁▁▁▁▁▁▁▁████████████",
+			"▁▁▁▁▁▁▁▁▁███████████",
+			"▁▁▁▁▁▁▁▁▁███████████",
+			"▁▁▁▁▁▁▁▁▁▁██████████",
+			"▁▁▁▁▁▁▁▁▁▁██████████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁████████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁██████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
+			"█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
+			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
+			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
+			"███▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
+			"████▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
+			"█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"████████▁▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"█████████▁▁▁▁▁▁▁▁▁▁▁",
+			"███████████▁▁▁▁▁▁▁▁▁",
+			"████████████▁▁▁▁▁▁▁▁",
+			"████████████▁▁▁▁▁▁▁▁",
+			"██████████████▁▁▁▁▁▁",
+			"██████████████▁▁▁▁▁▁",
+			"▁██████████████▁▁▁▁▁",
+			"▁██████████████▁▁▁▁▁",
+			"▁▁▁█████████████▁▁▁▁",
+			"▁▁▁▁▁████████████▁▁▁",
+			"▁▁▁▁▁████████████▁▁▁",
+			"▁▁▁▁▁▁███████████▁▁▁",
+			"▁▁▁▁▁▁▁▁█████████▁▁▁",
+			"▁▁▁▁▁▁▁▁█████████▁▁▁",
+			"▁▁▁▁▁▁▁▁▁█████████▁▁",
+			"▁▁▁▁▁▁▁▁▁█████████▁▁",
+			"▁▁▁▁▁▁▁▁▁▁█████████▁",
+			"▁▁▁▁▁▁▁▁▁▁▁████████▁",
+			"▁▁▁▁▁▁▁▁▁▁▁████████▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁███████▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁███████▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁"
+		]
+	},
+	moon: {
+		"interval": 80,
+		"frames": [
+			"🌑 ",
+			"🌒 ",
+			"🌓 ",
+			"🌔 ",
+			"🌕 ",
+			"🌖 ",
+			"🌗 ",
+			"🌘 "
+		]
+	},
+	runner: {
+		"interval": 140,
+		"frames": ["🚶 ", "🏃 "]
+	},
+	pong: {
+		"interval": 80,
+		"frames": [
+			"▐⠂       ▌",
+			"▐⠈       ▌",
+			"▐ ⠂      ▌",
+			"▐ ⠠      ▌",
+			"▐  ⡀     ▌",
+			"▐  ⠠     ▌",
+			"▐   ⠂    ▌",
+			"▐   ⠈    ▌",
+			"▐    ⠂   ▌",
+			"▐    ⠠   ▌",
+			"▐     ⡀  ▌",
+			"▐     ⠠  ▌",
+			"▐      ⠂ ▌",
+			"▐      ⠈ ▌",
+			"▐       ⠂▌",
+			"▐       ⠠▌",
+			"▐       ⡀▌",
+			"▐      ⠠ ▌",
+			"▐      ⠂ ▌",
+			"▐     ⠈  ▌",
+			"▐     ⠂  ▌",
+			"▐    ⠠   ▌",
+			"▐    ⡀   ▌",
+			"▐   ⠠    ▌",
+			"▐   ⠂    ▌",
+			"▐  ⠈     ▌",
+			"▐  ⠂     ▌",
+			"▐ ⠠      ▌",
+			"▐ ⡀      ▌",
+			"▐⠠       ▌"
+		]
+	},
+	shark: {
+		"interval": 120,
+		"frames": [
+			"▐|\\____________▌",
+			"▐_|\\___________▌",
+			"▐__|\\__________▌",
+			"▐___|\\_________▌",
+			"▐____|\\________▌",
+			"▐_____|\\_______▌",
+			"▐______|\\______▌",
+			"▐_______|\\_____▌",
+			"▐________|\\____▌",
+			"▐_________|\\___▌",
+			"▐__________|\\__▌",
+			"▐___________|\\_▌",
+			"▐____________|\\▌",
+			"▐____________/|▌",
+			"▐___________/|_▌",
+			"▐__________/|__▌",
+			"▐_________/|___▌",
+			"▐________/|____▌",
+			"▐_______/|_____▌",
+			"▐______/|______▌",
+			"▐_____/|_______▌",
+			"▐____/|________▌",
+			"▐___/|_________▌",
+			"▐__/|__________▌",
+			"▐_/|___________▌",
+			"▐/|____________▌"
+		]
+	},
+	dqpb: {
+		"interval": 100,
+		"frames": [
+			"d",
+			"q",
+			"p",
+			"b"
+		]
+	},
+	weather: {
+		"interval": 100,
+		"frames": [
+			"☀️ ",
+			"☀️ ",
+			"☀️ ",
+			"🌤 ",
+			"⛅️ ",
+			"🌥 ",
+			"☁️ ",
+			"🌧 ",
+			"🌨 ",
+			"🌧 ",
+			"🌨 ",
+			"🌧 ",
+			"🌨 ",
+			"⛈ ",
+			"🌨 ",
+			"🌧 ",
+			"🌨 ",
+			"☁️ ",
+			"🌥 ",
+			"⛅️ ",
+			"🌤 ",
+			"☀️ ",
+			"☀️ "
+		]
+	},
+	christmas: {
+		"interval": 400,
+		"frames": ["🌲", "🎄"]
+	},
+	grenade: {
+		"interval": 80,
+		"frames": [
+			"،  ",
+			"′  ",
+			" ´ ",
+			" ‾ ",
+			"  ⸌",
+			"  ⸊",
+			"  |",
+			"  ⁎",
+			"  ⁕",
+			" ෴ ",
+			"  ⁓",
+			"   ",
+			"   ",
+			"   "
+		]
+	},
+	point: {
+		"interval": 125,
+		"frames": [
+			"∙∙∙",
+			"●∙∙",
+			"∙●∙",
+			"∙∙●",
+			"∙∙∙"
+		]
+	},
+	layer: {
+		"interval": 150,
+		"frames": [
+			"-",
+			"=",
+			"≡"
+		]
+	},
+	betaWave: {
+		"interval": 80,
+		"frames": [
+			"ρββββββ",
+			"βρβββββ",
+			"ββρββββ",
+			"βββρβββ",
+			"ββββρββ",
+			"βββββρβ",
+			"ββββββρ"
+		]
+	},
+	fingerDance: {
+		"interval": 160,
+		"frames": [
+			"🤘 ",
+			"🤟 ",
+			"🖖 ",
+			"✋ ",
+			"🤚 ",
+			"👆 "
+		]
+	},
+	fistBump: {
+		"interval": 80,
+		"frames": [
+			"🤜　　　　🤛 ",
+			"🤜　　　　🤛 ",
+			"🤜　　　　🤛 ",
+			"　🤜　　🤛　 ",
+			"　　🤜🤛　　 ",
+			"　🤜✨🤛　　 ",
+			"🤜　✨　🤛　 "
+		]
+	},
+	soccerHeader: {
+		"interval": 80,
+		"frames": [
+			" 🧑⚽️       🧑 ",
+			"🧑  ⚽️      🧑 ",
+			"🧑   ⚽️     🧑 ",
+			"🧑    ⚽️    🧑 ",
+			"🧑     ⚽️   🧑 ",
+			"🧑      ⚽️  🧑 ",
+			"🧑       ⚽️🧑  ",
+			"🧑      ⚽️  🧑 ",
+			"🧑     ⚽️   🧑 ",
+			"🧑    ⚽️    🧑 ",
+			"🧑   ⚽️     🧑 ",
+			"🧑  ⚽️      🧑 "
+		]
+	},
+	mindblown: {
+		"interval": 160,
+		"frames": [
+			"😐 ",
+			"😐 ",
+			"😮 ",
+			"😮 ",
+			"😦 ",
+			"😦 ",
+			"😧 ",
+			"😧 ",
+			"🤯 ",
+			"💥 ",
+			"✨ ",
+			"　 ",
+			"　 ",
+			"　 "
+		]
+	},
+	speaker: {
+		"interval": 160,
+		"frames": [
+			"🔈 ",
+			"🔉 ",
+			"🔊 ",
+			"🔉 "
+		]
+	},
+	orangePulse: {
+		"interval": 100,
+		"frames": [
+			"🔸 ",
+			"🔶 ",
+			"🟠 ",
+			"🟠 ",
+			"🔶 "
+		]
+	},
+	bluePulse: {
+		"interval": 100,
+		"frames": [
+			"🔹 ",
+			"🔷 ",
+			"🔵 ",
+			"🔵 ",
+			"🔷 "
+		]
+	},
+	orangeBluePulse: {
+		"interval": 100,
+		"frames": [
+			"🔸 ",
+			"🔶 ",
+			"🟠 ",
+			"🟠 ",
+			"🔶 ",
+			"🔹 ",
+			"🔷 ",
+			"🔵 ",
+			"🔵 ",
+			"🔷 "
+		]
+	},
+	timeTravel: {
+		"interval": 100,
+		"frames": [
+			"🕛 ",
+			"🕚 ",
+			"🕙 ",
+			"🕘 ",
+			"🕗 ",
+			"🕖 ",
+			"🕕 ",
+			"🕔 ",
+			"🕓 ",
+			"🕒 ",
+			"🕑 ",
+			"🕐 "
+		]
+	},
+	aesthetic: {
+		"interval": 80,
+		"frames": [
+			"▰▱▱▱▱▱▱",
+			"▰▰▱▱▱▱▱",
+			"▰▰▰▱▱▱▱",
+			"▰▰▰▰▱▱▱",
+			"▰▰▰▰▰▱▱",
+			"▰▰▰▰▰▰▱",
+			"▰▰▰▰▰▰▰",
+			"▰▱▱▱▱▱▱"
+		]
+	},
+	dwarfFortress: {
+		"interval": 80,
+		"frames": [
+			" ██████£££  ",
+			"☺██████£££  ",
+			"☺██████£££  ",
+			"☺▓█████£££  ",
+			"☺▓█████£££  ",
+			"☺▒█████£££  ",
+			"☺▒█████£££  ",
+			"☺░█████£££  ",
+			"☺░█████£££  ",
+			"☺ █████£££  ",
+			" ☺█████£££  ",
+			" ☺█████£££  ",
+			" ☺▓████£££  ",
+			" ☺▓████£££  ",
+			" ☺▒████£££  ",
+			" ☺▒████£££  ",
+			" ☺░████£££  ",
+			" ☺░████£££  ",
+			" ☺ ████£££  ",
+			"  ☺████£££  ",
+			"  ☺████£££  ",
+			"  ☺▓███£££  ",
+			"  ☺▓███£££  ",
+			"  ☺▒███£££  ",
+			"  ☺▒███£££  ",
+			"  ☺░███£££  ",
+			"  ☺░███£££  ",
+			"  ☺ ███£££  ",
+			"   ☺███£££  ",
+			"   ☺███£££  ",
+			"   ☺▓██£££  ",
+			"   ☺▓██£££  ",
+			"   ☺▒██£££  ",
+			"   ☺▒██£££  ",
+			"   ☺░██£££  ",
+			"   ☺░██£££  ",
+			"   ☺ ██£££  ",
+			"    ☺██£££  ",
+			"    ☺██£££  ",
+			"    ☺▓█£££  ",
+			"    ☺▓█£££  ",
+			"    ☺▒█£££  ",
+			"    ☺▒█£££  ",
+			"    ☺░█£££  ",
+			"    ☺░█£££  ",
+			"    ☺ █£££  ",
+			"     ☺█£££  ",
+			"     ☺█£££  ",
+			"     ☺▓£££  ",
+			"     ☺▓£££  ",
+			"     ☺▒£££  ",
+			"     ☺▒£££  ",
+			"     ☺░£££  ",
+			"     ☺░£££  ",
+			"     ☺ £££  ",
+			"      ☺£££  ",
+			"      ☺£££  ",
+			"      ☺▓££  ",
+			"      ☺▓££  ",
+			"      ☺▒££  ",
+			"      ☺▒££  ",
+			"      ☺░££  ",
+			"      ☺░££  ",
+			"      ☺ ££  ",
+			"       ☺££  ",
+			"       ☺££  ",
+			"       ☺▓£  ",
+			"       ☺▓£  ",
+			"       ☺▒£  ",
+			"       ☺▒£  ",
+			"       ☺░£  ",
+			"       ☺░£  ",
+			"       ☺ £  ",
+			"        ☺£  ",
+			"        ☺£  ",
+			"        ☺▓  ",
+			"        ☺▓  ",
+			"        ☺▒  ",
+			"        ☺▒  ",
+			"        ☺░  ",
+			"        ☺░  ",
+			"        ☺   ",
+			"        ☺  &",
+			"        ☺ ☼&",
+			"       ☺ ☼ &",
+			"       ☺☼  &",
+			"      ☺☼  & ",
+			"      ‼   & ",
+			"     ☺   &  ",
+			"    ‼    &  ",
+			"   ☺    &   ",
+			"  ‼     &   ",
+			" ☺     &    ",
+			"‼      &    ",
+			"      &     ",
+			"      &     ",
+			"     &   ░  ",
+			"     &   ▒  ",
+			"    &    ▓  ",
+			"    &    £  ",
+			"   &    ░£  ",
+			"   &    ▒£  ",
+			"  &     ▓£  ",
+			"  &     ££  ",
+			" &     ░££  ",
+			" &     ▒££  ",
+			"&      ▓££  ",
+			"&      £££  ",
+			"      ░£££  ",
+			"      ▒£££  ",
+			"      ▓£££  ",
+			"      █£££  ",
+			"     ░█£££  ",
+			"     ▒█£££  ",
+			"     ▓█£££  ",
+			"     ██£££  ",
+			"    ░██£££  ",
+			"    ▒██£££  ",
+			"    ▓██£££  ",
+			"    ███£££  ",
+			"   ░███£££  ",
+			"   ▒███£££  ",
+			"   ▓███£££  ",
+			"   ████£££  ",
+			"  ░████£££  ",
+			"  ▒████£££  ",
+			"  ▓████£££  ",
+			"  █████£££  ",
+			" ░█████£££  ",
+			" ▒█████£££  ",
+			" ▓█████£££  ",
+			" ██████£££  ",
+			" ██████£££  "
+		]
+	},
+	fish: {
+		"interval": 80,
+		"frames": [
+			"~~~~~~~~~~~~~~~~~~~~",
+			"> ~~~~~~~~~~~~~~~~~~",
+			"º> ~~~~~~~~~~~~~~~~~",
+			"(º> ~~~~~~~~~~~~~~~~",
+			"((º> ~~~~~~~~~~~~~~~",
+			"<((º> ~~~~~~~~~~~~~~",
+			"><((º> ~~~~~~~~~~~~~",
+			" ><((º> ~~~~~~~~~~~~",
+			"~ ><((º> ~~~~~~~~~~~",
+			"~~ <>((º> ~~~~~~~~~~",
+			"~~~ ><((º> ~~~~~~~~~",
+			"~~~~ <>((º> ~~~~~~~~",
+			"~~~~~ ><((º> ~~~~~~~",
+			"~~~~~~ <>((º> ~~~~~~",
+			"~~~~~~~ ><((º> ~~~~~",
+			"~~~~~~~~ <>((º> ~~~~",
+			"~~~~~~~~~ ><((º> ~~~",
+			"~~~~~~~~~~ <>((º> ~~",
+			"~~~~~~~~~~~ ><((º> ~",
+			"~~~~~~~~~~~~ <>((º> ",
+			"~~~~~~~~~~~~~ ><((º>",
+			"~~~~~~~~~~~~~~ <>((º",
+			"~~~~~~~~~~~~~~~ ><((",
+			"~~~~~~~~~~~~~~~~ <>(",
+			"~~~~~~~~~~~~~~~~~ ><",
+			"~~~~~~~~~~~~~~~~~~ <",
+			"~~~~~~~~~~~~~~~~~~~~"
+		]
+	}
+};
+// node_modules/.pnpm/cli-spinners@3.4.0/node_modules/cli-spinners/index.js
+var cli_spinners_default = spinners_default;
+Object.keys(spinners_default);
+// node_modules/.pnpm/yoctocolors@2.2.0/node_modules/yoctocolors/base.js
+const hasColors = tty?.WriteStream?.prototype?.hasColors?.() ?? false;
+const format = (open, close) => {
+	if (!hasColors) return (input) => input;
+	const openCode = `\u001B[${open}m`;
+	const closeCode = `\u001B[${close}m`;
+	return (input) => {
+		const string = input + "";
+		let index = string.indexOf(closeCode);
+		if (index === -1) return openCode + string + closeCode;
+		let result = openCode;
+		let lastIndex = 0;
+		const replaceCode = (close === 22 ? closeCode : "") + openCode;
+		while (index !== -1) {
+			result += string.slice(lastIndex, index) + replaceCode;
+			lastIndex = index + closeCode.length;
+			index = string.indexOf(closeCode, lastIndex);
+		}
+		result += string.slice(lastIndex) + closeCode;
+		return result;
+	};
+};
+format(0, 0);
+format(1, 22);
+format(2, 22);
+format(3, 23);
+format(4, 24);
+format("4:2", 24);
+format("4:3", 24);
+format("4:4", 24);
+format("4:5", 24);
+format(53, 55);
+format(7, 27);
+format(8, 28);
+format(9, 29);
+format(30, 39);
+const red = format(31, 39);
+const green = format(32, 39);
+const yellow = format(33, 39);
+const blue = format(34, 39);
+format(35, 39);
+format(36, 39);
+format(37, 39);
+format(90, 39);
+format(40, 49);
+format(41, 49);
+format(42, 49);
+format(43, 49);
+format(44, 49);
+format(45, 49);
+format(46, 49);
+format(47, 49);
+format(100, 49);
+format(91, 39);
+format(92, 39);
+format(93, 39);
+format(94, 39);
+format(95, 39);
+format(96, 39);
+format(97, 39);
+format(101, 49);
+format(102, 49);
+format(103, 49);
+format(104, 49);
+format(105, 49);
+format(106, 49);
+format(107, 49);
+format("58;5;0", 59);
+format("58;5;1", 59);
+format("58;5;2", 59);
+format("58;5;3", 59);
+format("58;5;4", 59);
+format("58;5;5", 59);
+format("58;5;6", 59);
+format("58;5;7", 59);
+format("58;5;8", 59);
+format("58;5;9", 59);
+format("58;5;10", 59);
+format("58;5;11", 59);
+format("58;5;12", 59);
+format("58;5;13", 59);
+format("58;5;14", 59);
+format("58;5;15", 59);
+// node_modules/.pnpm/is-unicode-supported@2.1.0/node_modules/is-unicode-supported/index.js
+function isUnicodeSupported$1() {
+	const { env } = process$2;
+	const { TERM, TERM_PROGRAM } = env;
+	if (process$2.platform !== "win32") return TERM !== "linux";
+	return Boolean(env.WT_SESSION) || Boolean(env.TERMINUS_SUBLIME) || env.ConEmuTask === "{cmd::Cmder}" || TERM_PROGRAM === "Terminus-Sublime" || TERM_PROGRAM === "vscode" || TERM === "xterm-256color" || TERM === "alacritty" || TERM === "rxvt-unicode" || TERM === "rxvt-unicode-256color" || env.TERMINAL_EMULATOR === "JetBrains-JediTerm";
+}
+// node_modules/.pnpm/log-symbols@7.0.1/node_modules/log-symbols/symbols.js
+const _isUnicodeSupported = isUnicodeSupported$1();
+const info$1 = blue(_isUnicodeSupported ? "ℹ" : "i");
+const success = green(_isUnicodeSupported ? "✔" : "√");
+const warning = yellow(_isUnicodeSupported ? "⚠" : "‼");
+const error = red(_isUnicodeSupported ? "✖" : "×");
+// node_modules/.pnpm/ansi-regex@6.6.0/node_modules/ansi-regex/index.js
+const ST = String.raw`(?:\u001B\u005C|\u009C)`;
+const stringControls = String.raw`\u0018\u001A\u001B\u0080-\u009F`;
+const osc = String.raw`(?:\u001B\]|\u009D)[^\u0007${stringControls}]*(?:\u0007|${ST})`;
+const controlString = String.raw`(?:\u001B[PX^_k]|[\u0090\u0098\u009E\u009F])[^${stringControls}]*${ST}`;
+const pattern = `${String.raw`\u001B\](?:P[\dA-Fa-f]{7}|R)(?:\u0007|${ST})?`}|${osc}|${controlString}|${String.raw`(?:\u001B\[|\u009B)[\u0030-\u003F]*[\u0020-\u002F]*[\u0040-\u007E]`}|${String.raw`\u001B(?:[\u0020-\u002F]+[\u0030-\u007E]|[\dA-PR-TZcf-oq-uy=><~|}])`}`;
+function ansiRegex({ onlyFirst = false } = {}) {
+	return new RegExp(pattern, onlyFirst ? void 0 : "g");
+}
+// node_modules/.pnpm/strip-ansi@7.2.0/node_modules/strip-ansi/index.js
+const regex = ansiRegex();
+function stripAnsi$1(string) {
+	if (typeof string !== "string") throw new TypeError(`Expected a \`string\`, got \`${typeof string}\``);
+	if (!string.includes("\x1B") && !string.includes("")) return string;
+	return string.replace(regex, "");
+}
+const ambiguousRanges = [
+	161,
+	161,
+	164,
+	164,
+	167,
+	168,
+	170,
+	170,
+	173,
+	174,
+	176,
+	180,
+	182,
+	186,
+	188,
+	191,
+	198,
+	198,
+	208,
+	208,
+	215,
+	216,
+	222,
+	225,
+	230,
+	230,
+	232,
+	234,
+	236,
+	237,
+	240,
+	240,
+	242,
+	243,
+	247,
+	250,
+	252,
+	252,
+	254,
+	254,
+	257,
+	257,
+	273,
+	273,
+	275,
+	275,
+	283,
+	283,
+	294,
+	295,
+	299,
+	299,
+	305,
+	307,
+	312,
+	312,
+	319,
+	322,
+	324,
+	324,
+	328,
+	331,
+	333,
+	333,
+	338,
+	339,
+	358,
+	359,
+	363,
+	363,
+	462,
+	462,
+	464,
+	464,
+	466,
+	466,
+	468,
+	468,
+	470,
+	470,
+	472,
+	472,
+	474,
+	474,
+	476,
+	476,
+	593,
+	593,
+	609,
+	609,
+	708,
+	708,
+	711,
+	711,
+	713,
+	715,
+	717,
+	717,
+	720,
+	720,
+	728,
+	731,
+	733,
+	733,
+	735,
+	735,
+	768,
+	879,
+	913,
+	929,
+	931,
+	937,
+	945,
+	961,
+	963,
+	969,
+	1025,
+	1025,
+	1040,
+	1103,
+	1105,
+	1105,
+	8208,
+	8208,
+	8211,
+	8214,
+	8216,
+	8217,
+	8220,
+	8221,
+	8224,
+	8226,
+	8228,
+	8231,
+	8240,
+	8240,
+	8242,
+	8243,
+	8245,
+	8245,
+	8251,
+	8251,
+	8254,
+	8254,
+	8308,
+	8308,
+	8319,
+	8319,
+	8321,
+	8324,
+	8364,
+	8364,
+	8451,
+	8451,
+	8453,
+	8453,
+	8457,
+	8457,
+	8467,
+	8467,
+	8470,
+	8470,
+	8481,
+	8482,
+	8486,
+	8486,
+	8491,
+	8491,
+	8531,
+	8532,
+	8539,
+	8542,
+	8544,
+	8555,
+	8560,
+	8569,
+	8585,
+	8585,
+	8592,
+	8601,
+	8632,
+	8633,
+	8658,
+	8658,
+	8660,
+	8660,
+	8679,
+	8679,
+	8704,
+	8704,
+	8706,
+	8707,
+	8711,
+	8712,
+	8715,
+	8715,
+	8719,
+	8719,
+	8721,
+	8721,
+	8725,
+	8725,
+	8730,
+	8730,
+	8733,
+	8736,
+	8739,
+	8739,
+	8741,
+	8741,
+	8743,
+	8748,
+	8750,
+	8750,
+	8756,
+	8759,
+	8764,
+	8765,
+	8776,
+	8776,
+	8780,
+	8780,
+	8786,
+	8786,
+	8800,
+	8801,
+	8804,
+	8807,
+	8810,
+	8811,
+	8814,
+	8815,
+	8834,
+	8835,
+	8838,
+	8839,
+	8853,
+	8853,
+	8857,
+	8857,
+	8869,
+	8869,
+	8895,
+	8895,
+	8978,
+	8978,
+	9312,
+	9449,
+	9451,
+	9547,
+	9552,
+	9587,
+	9600,
+	9615,
+	9618,
+	9621,
+	9632,
+	9633,
+	9635,
+	9641,
+	9650,
+	9651,
+	9654,
+	9655,
+	9660,
+	9661,
+	9664,
+	9665,
+	9670,
+	9672,
+	9675,
+	9675,
+	9678,
+	9681,
+	9698,
+	9701,
+	9711,
+	9711,
+	9733,
+	9734,
+	9737,
+	9737,
+	9742,
+	9743,
+	9756,
+	9756,
+	9758,
+	9758,
+	9792,
+	9792,
+	9794,
+	9794,
+	9824,
+	9825,
+	9827,
+	9829,
+	9831,
+	9834,
+	9836,
+	9837,
+	9839,
+	9839,
+	9886,
+	9887,
+	9919,
+	9919,
+	9926,
+	9933,
+	9935,
+	9939,
+	9941,
+	9953,
+	9955,
+	9955,
+	9960,
+	9961,
+	9963,
+	9969,
+	9972,
+	9972,
+	9974,
+	9977,
+	9979,
+	9980,
+	9982,
+	9983,
+	10045,
+	10045,
+	10102,
+	10111,
+	11094,
+	11097,
+	12872,
+	12879,
+	57344,
+	63743,
+	65024,
+	65039,
+	65533,
+	65533,
+	127232,
+	127242,
+	127248,
+	127277,
+	127280,
+	127337,
+	127344,
+	127373,
+	127375,
+	127376,
+	127387,
+	127404,
+	917760,
+	917999,
+	983040,
+	0xffffd,
+	1048576,
+	1114109
+];
+const fullwidthRanges = [
+	12288,
+	12288,
+	65281,
+	65376,
+	65504,
+	65510
+];
+const wideRanges = [
+	4352,
+	4447,
+	8986,
+	8987,
+	9001,
+	9002,
+	9193,
+	9196,
+	9200,
+	9200,
+	9203,
+	9203,
+	9725,
+	9726,
+	9748,
+	9749,
+	9776,
+	9783,
+	9800,
+	9811,
+	9855,
+	9855,
+	9866,
+	9871,
+	9875,
+	9875,
+	9889,
+	9889,
+	9898,
+	9899,
+	9917,
+	9918,
+	9924,
+	9925,
+	9934,
+	9934,
+	9940,
+	9940,
+	9962,
+	9962,
+	9970,
+	9971,
+	9973,
+	9973,
+	9978,
+	9978,
+	9981,
+	9981,
+	9989,
+	9989,
+	9994,
+	9995,
+	10024,
+	10024,
+	10060,
+	10060,
+	10062,
+	10062,
+	10067,
+	10069,
+	10071,
+	10071,
+	10133,
+	10135,
+	10160,
+	10160,
+	10175,
+	10175,
+	11035,
+	11036,
+	11088,
+	11088,
+	11093,
+	11093,
+	11904,
+	11929,
+	11931,
+	12019,
+	12032,
+	12245,
+	12272,
+	12287,
+	12289,
+	12350,
+	12353,
+	12438,
+	12441,
+	12543,
+	12549,
+	12591,
+	12593,
+	12686,
+	12688,
+	12773,
+	12783,
+	12830,
+	12832,
+	12871,
+	12880,
+	42124,
+	42128,
+	42182,
+	43360,
+	43388,
+	44032,
+	55203,
+	63744,
+	64255,
+	65040,
+	65049,
+	65072,
+	65106,
+	65108,
+	65126,
+	65128,
+	65131,
+	94176,
+	94180,
+	94192,
+	94198,
+	94208,
+	101594,
+	101631,
+	101664,
+	101760,
+	101874,
+	101888,
+	102801,
+	102816,
+	102866,
+	110576,
+	110579,
+	110581,
+	110587,
+	110589,
+	110590,
+	110592,
+	110888,
+	110898,
+	110898,
+	110928,
+	110930,
+	110933,
+	110933,
+	110948,
+	110952,
+	110960,
+	111355,
+	119552,
+	119638,
+	119648,
+	119670,
+	126980,
+	126980,
+	127183,
+	127183,
+	127374,
+	127374,
+	127377,
+	127386,
+	127406,
+	127406,
+	127488,
+	127490,
+	127504,
+	127547,
+	127552,
+	127560,
+	127568,
+	127569,
+	127584,
+	127589,
+	127744,
+	127776,
+	127789,
+	127797,
+	127799,
+	127868,
+	127870,
+	127891,
+	127904,
+	127946,
+	127951,
+	127955,
+	127968,
+	127984,
+	127988,
+	127988,
+	127992,
+	128062,
+	128064,
+	128064,
+	128066,
+	128252,
+	128255,
+	128317,
+	128331,
+	128334,
+	128336,
+	128359,
+	128378,
+	128378,
+	128405,
+	128406,
+	128420,
+	128420,
+	128507,
+	128591,
+	128640,
+	128709,
+	128716,
+	128716,
+	128720,
+	128722,
+	128725,
+	128729,
+	128732,
+	128735,
+	128747,
+	128748,
+	128756,
+	128764,
+	128986,
+	128986,
+	128992,
+	129003,
+	129008,
+	129008,
+	129292,
+	129338,
+	129340,
+	129349,
+	129351,
+	129535,
+	129648,
+	129660,
+	129664,
+	129734,
+	129736,
+	129736,
+	129740,
+	129757,
+	129759,
+	129771,
+	129775,
+	129786,
+	131072,
+	196605,
+	196608,
+	262141
+];
+// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/utilities.js
+/**
+Binary search on a sorted flat array of [start, end] pairs.
+
+@param {number[]} ranges - Flat array of inclusive [start, end] range pairs, e.g. [0, 5, 10, 20].
+@param {number} codePoint - The value to search for.
+@returns {boolean} Whether the value falls within any of the ranges.
+*/
+const isInRange = (ranges, codePoint) => {
+	let low = 0;
+	let high = Math.floor(ranges.length / 2) - 1;
+	while (low <= high) {
+		const mid = Math.floor((low + high) / 2);
+		const i = mid * 2;
+		if (codePoint < ranges[i]) high = mid - 1;
+		else if (codePoint > ranges[i + 1]) low = mid + 1;
+		else return true;
+	}
+	return false;
+};
+// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/lookup.js
+const commonCjkCodePoint = 19968;
+const [wideFastPathStart, wideFastPathEnd] = /* #__PURE__ */ findWideFastPathRange(wideRanges);
+function findWideFastPathRange(ranges) {
+	let fastPathStart = ranges[0];
+	let fastPathEnd = ranges[1];
+	for (let index = 0; index < ranges.length; index += 2) {
+		const start = ranges[index];
+		const end = ranges[index + 1];
+		if (commonCjkCodePoint >= start && commonCjkCodePoint <= end) return [start, end];
+		if (end - start > fastPathEnd - fastPathStart) {
+			fastPathStart = start;
+			fastPathEnd = end;
+		}
+	}
+	return [fastPathStart, fastPathEnd];
+}
+const isAmbiguous = (codePoint) => {
+	if (codePoint < 161 || codePoint > 1114109) return false;
+	return isInRange(ambiguousRanges, codePoint);
+};
+const isFullwidth = (codePoint) => {
+	if (codePoint < 12288 || codePoint > 65510) return false;
+	return isInRange(fullwidthRanges, codePoint);
+};
+const isWide = (codePoint) => {
+	if (codePoint >= wideFastPathStart && codePoint <= wideFastPathEnd) return true;
+	if (codePoint < 4352 || codePoint > 262141) return false;
+	return isInRange(wideRanges, codePoint);
+};
+// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/index.js
+function validate(codePoint) {
+	if (!Number.isSafeInteger(codePoint)) throw new TypeError(`Expected a code point, got \`${typeof codePoint}\`.`);
+}
+function eastAsianWidth(codePoint, { ambiguousAsWide = false } = {}) {
+	validate(codePoint);
+	if (isFullwidth(codePoint) || isWide(codePoint) || ambiguousAsWide && isAmbiguous(codePoint)) return 2;
+	return 1;
+}
+// node_modules/.pnpm/string-width@8.3.0/node_modules/string-width/index.js
+/**
+Logic:
+- Segment graphemes to match how terminals render clusters.
+- Width rules:
+1. Skip non-printing clusters (Default_Ignorable, Control, pure nonspacing/enclosing Mark, lone Surrogates). Tabs are ignored by design.
+2. RGI emoji clusters (\p{RGI_Emoji}) are double-width.
+3. Minimally-qualified/unqualified emoji clusters (ZWJ sequences with 2+ Extended_Pictographic, or keycap sequences) are double-width.
+4. Hangul jamo collapse each standard modern Hangul L+V or L+V+T syllable piece to width 2.
+Unmatched repeated leading/vowel/trailing jamo stay additive because that matches how the terminals we target render them.
+5. Otherwise use East Asian Width of the cluster's first visible code point, and add widths for trailing spacing marks and Halfwidth/Fullwidth Forms within the same cluster (e.g., dakuten/handakuten/prolonged sound mark).
+*/
+const segmenter$2 = new Intl.Segmenter();
+const visibleCharacterRegex = /[^\p{Default_Ignorable_Code_Point}\p{Control}\p{Format}\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Surrogate}]/v;
+const spacingMarkRegex = /\p{Spacing_Mark}/v;
+const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
+const unqualifiedKeycapRegex = /^[\d#*]\u20E3$/;
+const extendedPictographicRegex = /\p{Extended_Pictographic}/gu;
+function isDoubleWidthNonRgiEmojiSequence(segment) {
+	if (segment.length > 50) return false;
+	if (unqualifiedKeycapRegex.test(segment)) return true;
+	if (segment.includes("‍")) {
+		const pictographics = segment.match(extendedPictographicRegex);
+		return pictographics !== null && pictographics.length >= 2;
+	}
+	return false;
+}
+function baseVisible(segment) {
+	const index = segment.search(visibleCharacterRegex);
+	return index === -1 ? void 0 : segment.slice(index);
+}
+function isHangulLeadingJamo(codePoint) {
+	return codePoint >= 4352 && codePoint <= 4447 || codePoint >= 43360 && codePoint <= 43388;
+}
+function isHangulVowelJamo(codePoint) {
+	return codePoint >= 4448 && codePoint <= 4519 || codePoint >= 55216 && codePoint <= 55238;
+}
+function isHangulTrailingJamo(codePoint) {
+	return codePoint >= 4520 && codePoint <= 4607 || codePoint >= 55243 && codePoint <= 55291;
+}
+function isHangulJamo(codePoint) {
+	return isHangulLeadingJamo(codePoint) || isHangulVowelJamo(codePoint) || isHangulTrailingJamo(codePoint);
+}
+function hangulClusterWidth(visibleSegment, eastAsianWidthOptions) {
+	const codePoints = [];
+	for (const character of visibleSegment) {
+		if (!visibleCharacterRegex.test(character)) continue;
+		codePoints.push(character.codePointAt(0));
+	}
+	if (codePoints.length === 0) return;
+	let width = 0;
+	for (let index = 0; index < codePoints.length; index++) {
+		const codePoint = codePoints[index];
+		if (!isHangulJamo(codePoint)) {
+			if (width === 0) return;
+			for (let remaining = index; remaining < codePoints.length; remaining++) width += eastAsianWidth(codePoints[remaining], eastAsianWidthOptions);
+			return width;
+		}
+		if (isHangulLeadingJamo(codePoint) && isHangulVowelJamo(codePoints[index + 1])) {
+			width += 2;
+			index += isHangulTrailingJamo(codePoints[index + 2]) ? 2 : 1;
+			continue;
+		}
+		width += eastAsianWidth(codePoint, eastAsianWidthOptions);
+	}
+	return width;
+}
+function trailingWidth(visibleSegment, eastAsianWidthOptions) {
+	let extra = 0;
+	let first = true;
+	for (const character of visibleSegment) {
+		if (first) {
+			first = false;
+			continue;
+		}
+		if (spacingMarkRegex.test(character) || character >= "＀" && character <= "￯") extra += eastAsianWidth(character.codePointAt(0), eastAsianWidthOptions);
+	}
+	return extra;
+}
+function stringWidth(input, options = {}) {
+	if (typeof input !== "string" || input.length === 0) return 0;
+	const { ambiguousIsNarrow = true, countAnsiEscapeCodes = false } = options;
+	let string = input;
+	if (!countAnsiEscapeCodes && (string.includes("\x1B") || string.includes(""))) string = stripAnsi$1(string);
+	if (string.length === 0) return 0;
+	if (/^[\u0020-\u007E]*$/.test(string)) return string.length;
+	let width = 0;
+	const eastAsianWidthOptions = { ambiguousAsWide: !ambiguousIsNarrow };
+	for (const { segment } of segmenter$2.segment(string)) {
+		const visibleSegment = baseVisible(segment);
+		if (visibleSegment === void 0) continue;
+		if (rgiEmojiRegex.test(segment) || isDoubleWidthNonRgiEmojiSequence(segment)) {
+			width += 2;
+			continue;
+		}
+		const hangulWidth = hangulClusterWidth(visibleSegment, eastAsianWidthOptions);
+		if (hangulWidth !== void 0) {
+			width += hangulWidth;
+			continue;
+		}
+		const codePoint = visibleSegment.codePointAt(0);
+		width += eastAsianWidth(codePoint, eastAsianWidthOptions);
+		width += trailingWidth(visibleSegment, eastAsianWidthOptions);
+	}
+	return width;
+}
+// node_modules/.pnpm/is-interactive@2.0.0/node_modules/is-interactive/index.js
+function isInteractive({ stream = process.stdout } = {}) {
+	return Boolean(stream && stream.isTTY && process.env.TERM !== "dumb" && !("CI" in process.env));
+}
+// node_modules/.pnpm/stdin-discarder@0.3.2/node_modules/stdin-discarder/index.js
+const ASCII_ETX_CODE = 3;
+var StdinDiscarder = class {
+	#activeCount = 0;
+	#stdin;
+	#stdinWasPaused = false;
+	#stdinWasRaw = false;
+	#handleInputBound = (chunk) => {
+		if (!chunk?.length) return;
+		if ((typeof chunk === "string" ? chunk.codePointAt(0) : chunk[0]) === ASCII_ETX_CODE) process$2.kill(process$2.pid, "SIGINT");
+	};
+	start() {
+		this.#activeCount++;
+		if (this.#activeCount === 1) this.#realStart();
+	}
+	stop() {
+		if (this.#activeCount === 0) return;
+		if (--this.#activeCount === 0) this.#realStop();
+	}
+	#realStart() {
+		const { stdin } = process$2;
+		if (process$2.platform === "win32" || !stdin?.isTTY || typeof stdin.setRawMode !== "function") {
+			this.#stdin = void 0;
+			return;
+		}
+		this.#stdin = stdin;
+		this.#stdinWasPaused = stdin.isPaused();
+		this.#stdinWasRaw = Boolean(stdin.isRaw);
+		stdin.setRawMode(true);
+		stdin.prependListener("data", this.#handleInputBound);
+		if (this.#stdinWasPaused) stdin.resume();
+	}
+	#realStop() {
+		if (!this.#stdin) return;
+		const stdin = this.#stdin;
+		stdin.off("data", this.#handleInputBound);
+		if (stdin.isTTY) stdin.setRawMode?.(this.#stdinWasRaw);
+		if (this.#stdinWasPaused) stdin.pause();
+		this.#stdin = void 0;
+		this.#stdinWasPaused = false;
+		this.#stdinWasRaw = false;
+	}
+};
+const stdinDiscarder = new StdinDiscarder();
+var stdin_discarder_default = Object.freeze(stdinDiscarder);
+// node_modules/.pnpm/ora@10.0.0/node_modules/ora/index.js
+const SYNCHRONIZED_OUTPUT_ENABLE = "\x1B[?2026h";
+const SYNCHRONIZED_OUTPUT_DISABLE = "\x1B[?2026l";
+const TRUNCATION_MESSAGE = "... (content truncated to fit terminal)";
+const STYLE_RESET = "\x1B[0m";
+const TAB_STOP = 8;
+const segmenter$1 = new Intl.Segmenter();
+const controlCharacter = /(?<control>[\t\n\r])/v;
+const printableAscii = /^[ -~]+$/v;
+const tabStopWidth = (column, columns) => {
+	const nextStop = Math.floor(column / TAB_STOP) * TAB_STOP + TAB_STOP;
+	return Math.max(0, Math.min(nextStop, columns - 1) - column);
+};
+const layOut = (text, columns) => {
+	const rows = [];
+	let cells;
+	let column;
+	let expandedText = "";
+	const startRow = () => {
+		cells = [];
+		column = 0;
+		rows.push(cells);
+	};
+	const writeGrapheme = (grapheme, width) => {
+		if (width === 0) return;
+		if (column + width > columns) startRow();
+		cells[column++] = grapheme;
+		for (let index = 1; index < width; index++) cells[column++] = "";
+	};
+	const writeTab = () => {
+		const end = column + tabStopWidth(column, columns);
+		expandedText += " ".repeat(end - column);
+		for (; column < end; column++) cells[column] ??= " ";
+	};
+	startRow();
+	for (const part of stripVTControlCharacters(text).split(controlCharacter)) {
+		if (part === "	") {
+			writeTab();
+			continue;
+		}
+		expandedText += part;
+		if (part === "\n") startRow();
+		else if (part === "\r") column = 0;
+		else if (printableAscii.test(part)) for (const character of part) writeGrapheme(character, 1);
+		else for (const { segment } of segmenter$1.segment(part)) writeGrapheme(segment, stringWidth(segment));
+	}
+	return {
+		rows,
+		expandedText
+	};
+};
+const rowCount = (text, columns) => layOut(text, columns).rows.length;
+const formatAffix = (value, separator, isPlaceBefore) => {
+	const resolved = typeof value === "function" ? value() : value;
+	if (typeof resolved === "string" && resolved !== "") return isPlaceBefore ? separator + resolved : resolved + separator;
+	return "";
+};
+const activeHooksPerStream = /* @__PURE__ */ new Map();
+const originalWritesPerStream = /* @__PURE__ */ new Map();
+const validColors = /* @__PURE__ */ new Set([
+	"black",
+	"red",
+	"green",
+	"yellow",
+	"blue",
+	"magenta",
+	"cyan",
+	"white",
+	"gray"
+]);
+var Ora = class {
+	#linesToClear = 0;
+	#frameIndex = -1;
+	#lastFrameTime = 0;
+	#renderedFrame;
+	#renderedColumns;
+	#options;
+	#spinner;
+	#stream;
+	#id;
+	#hookedStreams = /* @__PURE__ */ new Set();
+	#isInternalWrite = false;
+	#drainHandler;
+	#hasUnfinishedLine = false;
+	#isDiscardingStdin = false;
+	#color;
+	constructor(options) {
+		if (typeof options === "string") options = { text: options };
+		this.#options = {
+			color: "cyan",
+			stream: process$2.stderr,
+			discardStdin: true,
+			hideCursor: true,
+			...options
+		};
+		this.color = this.#options.color;
+		this.#stream = this.#options.stream ?? process$2.stderr;
+		if (typeof this.#options.isEnabled !== "boolean") this.#options.isEnabled = isInteractive({ stream: this.#stream });
+		if (typeof this.#options.isSilent !== "boolean") this.#options.isSilent = false;
+		if (this.#options.interval !== void 0 && !(Number.isSafeInteger(this.#options.interval) && this.#options.interval > 0)) throw new Error("The `interval` option must be a positive integer");
+		const userInterval = this.#options.interval;
+		this.spinner = this.#options.spinner;
+		this.#options.interval = userInterval;
+		this.text = this.#options.text;
+		this.prefixText = this.#options.prefixText;
+		this.suffixText = this.#options.suffixText;
+		this.indent = this.#options.indent;
+		if (process$2.env.NODE_ENV !== "test") return;
+		this._stream = this.#stream;
+		this._isEnabled = this.#options.isEnabled;
+		Object.defineProperties(this, {
+			_linesToClear: {
+				get() {
+					return this.#linesToClear;
+				},
+				set(newValue) {
+					this.#linesToClear = newValue;
+				}
+			},
+			_frameIndex: { get() {
+				return this.#frameIndex;
+			} },
+			_renderedFrame: { get() {
+				return this.#renderedFrame;
+			} },
+			_renderedColumns: { get() {
+				return this.#renderedColumns;
+			} },
+			_lineCount: { get() {
+				const { prefixText, suffixText } = this.#options;
+				const line = this.#buildOutputLine("-", this.#options.text, typeof prefixText === "function" ? "" : prefixText, typeof suffixText === "function" ? "" : suffixText);
+				const fullText = " ".repeat(this.#options.indent) + line;
+				return rowCount(fullText, this.#columns);
+			} }
+		});
+	}
+	#internalWrite(fn) {
+		this.#isInternalWrite = true;
+		try {
+			return fn();
+		} finally {
+			this.#isInternalWrite = false;
+		}
+	}
+	#tryRender() {
+		if (!this.isSpinning) return;
+		try {
+			this.render();
+		} catch {
+			this.#release();
+			this.#showCursor();
+		}
+	}
+	#showCursor() {
+		if (!this.#options.hideCursor) return;
+		try {
+			cliCursor.show(this.#stream);
+		} catch {}
+	}
+	#stringifyChunk(chunk, encoding) {
+		if (chunk === void 0 || chunk === null) return "";
+		if (typeof chunk === "string") return chunk;
+		if (Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)) {
+			const normalizedEncoding = typeof encoding === "string" && encoding && encoding !== "buffer" ? encoding : "utf8";
+			return Buffer.from(chunk).toString(normalizedEncoding);
+		}
+		return String(chunk);
+	}
+	#release() {
+		clearInterval(this.#id);
+		this.#id = void 0;
+		this.#frameIndex = -1;
+		this.#lastFrameTime = 0;
+		this.#uninstallHook();
+		if (this.#drainHandler) {
+			this.#stream.removeListener("drain", this.#drainHandler);
+			this.#drainHandler = void 0;
+		}
+		this.#hasUnfinishedLine = false;
+		if (!this.#isDiscardingStdin) return;
+		this.#isDiscardingStdin = false;
+		stdin_discarder_default.stop();
+	}
+	#buildOutputLine(symbol, text, prefixText, suffixText) {
+		const hasSymbol = symbol !== "";
+		const fullPrefixText = formatAffix(prefixText, hasSymbol || typeof text === "string" && text !== "" ? " " : "", false);
+		const fullText = typeof text === "string" ? (hasSymbol ? " " : "") + text : "";
+		const fullSuffixText = formatAffix(suffixText, hasSymbol && text === "" ? "" : " ", true);
+		return fullPrefixText + symbol + fullText + fullSuffixText;
+	}
+	#startRenderTimer() {
+		clearInterval(this.#id);
+		this.#id = setInterval(this.#tryRender.bind(this), this.interval);
+	}
+	get #columns() {
+		return this.#stream.columns || 80;
+	}
+	get #canMoveCursor() {
+		return Boolean(this.#stream.isTTY) && typeof this.#stream.cursorTo === "function" && typeof this.#stream.moveCursor === "function" && typeof this.#stream.clearLine === "function";
+	}
+	#clearDisplay() {
+		if (!this.#canMoveCursor || this.#linesToClear === 0) return;
+		const columns = this.#columns;
+		if (this.#renderedFrame !== void 0 && this.#renderedColumns !== columns) this.#linesToClear = Math.min(this.#linesToClear, rowCount(this.#renderedFrame, columns));
+		try {
+			this.#eraseRows(this.#linesToClear);
+		} finally {
+			this.#linesToClear = 0;
+			this.#renderedFrame = void 0;
+		}
+	}
+	#eraseRows(count) {
+		this.#internalWrite(() => {
+			this.#stream.cursorTo(0);
+			for (let index = 0; index < count; index++) {
+				if (index > 0) this.#stream.moveCursor(0, -1);
+				this.#stream.clearLine(1);
+			}
+		});
+	}
+	#hookStream(stream) {
+		if (!stream || this.#hookedStreams.has(stream) || !stream.isTTY || typeof stream.write !== "function") return;
+		if (activeHooksPerStream.has(stream)) console.warn("[ora] Multiple concurrent spinners detected. This may cause visual corruption. Use one spinner at a time.");
+		if (!originalWritesPerStream.has(stream)) originalWritesPerStream.set(stream, stream.write);
+		const originalWrite = stream.write;
+		this.#hookedStreams.add(stream);
+		activeHooksPerStream.set(stream, this);
+		stream.write = (chunk, encoding, callback) => this.#hookedWrite(stream, originalWrite, chunk, encoding, callback);
+	}
+	/**
+	Intercept stream writes while spinner is active to handle external writes cleanly without visual corruption.
+	Hooks process stdio streams and the active spinner stream so console.log(), console.error(), and direct writes stay tidy.
+	*/
+	#installHook() {
+		if (!this.isEnabled || this.#hookedStreams.size > 0) return;
+		const streamsToHook = /* @__PURE__ */ new Set([
+			this.#stream,
+			process$2.stdout,
+			process$2.stderr
+		]);
+		for (const stream of streamsToHook) this.#hookStream(stream);
+	}
+	#uninstallHook() {
+		for (const stream of this.#hookedStreams) {
+			if (activeHooksPerStream.get(stream) === this) activeHooksPerStream.delete(stream);
+			if (activeHooksPerStream.has(stream)) continue;
+			const originalWrite = originalWritesPerStream.get(stream);
+			if (originalWrite === void 0) continue;
+			stream.write = originalWrite;
+			originalWritesPerStream.delete(stream);
+		}
+		this.#hookedStreams.clear();
+	}
+	#hookedWrite(stream, originalWrite, chunk, encoding, callback) {
+		if (typeof encoding === "function") {
+			callback = encoding;
+			encoding = void 0;
+		}
+		if (this.#isInternalWrite) return originalWrite.call(stream, chunk, encoding, callback);
+		this.#clearDisplay();
+		const chunkString = stripVTControlCharacters(this.#stringifyChunk(chunk, encoding));
+		if (chunkString !== "") this.#hasUnfinishedLine = !chunkString.endsWith("\n");
+		const writeResult = originalWrite.call(stream, chunk, encoding, callback);
+		this.#tryRender();
+		return writeResult;
+	}
+	get indent() {
+		return this.#options.indent;
+	}
+	set indent(indent = 0) {
+		if (!(indent >= 0 && Number.isSafeInteger(indent))) throw new Error("The `indent` option must be an integer from 0 and up");
+		this.#options.indent = indent;
+	}
+	get interval() {
+		return this.#options.interval ?? this.#spinner.interval ?? 100;
+	}
+	get spinner() {
+		return this.#spinner;
+	}
+	set spinner(spinner) {
+		if (typeof spinner === "object" && spinner !== null) {
+			if (!Array.isArray(spinner.frames) || spinner.frames.length === 0 || spinner.frames.some((frame) => typeof frame !== "string")) throw new Error("The given spinner must have a non-empty `frames` array of strings");
+			if (spinner.interval !== void 0 && !(Number.isSafeInteger(spinner.interval) && spinner.interval > 0)) throw new Error("`spinner.interval` must be a positive integer if provided");
+			this.#spinner = spinner;
+		} else if (spinner !== void 0 && (spinner === "default" || !Object.hasOwn(cli_spinners_default, spinner))) throw new Error(`There is no built-in spinner named '${spinner}'. See https://github.com/sindresorhus/cli-spinners/blob/main/spinners.json for a full list.`);
+		else if (isUnicodeSupported$1()) this.#spinner = cli_spinners_default[spinner ?? "dots"];
+		else this.#spinner = cli_spinners_default.line;
+		this.#frameIndex = -1;
+		this.#options.interval = void 0;
+		if (!this.isSpinning) return;
+		this.#startRenderTimer();
+		this.render();
+	}
+	get text() {
+		return this.#options.text;
+	}
+	set text(value = "") {
+		this.#options.text = value;
+	}
+	get prefixText() {
+		return this.#options.prefixText;
+	}
+	set prefixText(value = "") {
+		this.#options.prefixText = value;
+	}
+	get suffixText() {
+		return this.#options.suffixText;
+	}
+	set suffixText(value = "") {
+		this.#options.suffixText = value;
+	}
+	get isSpinning() {
+		return this.#id !== void 0;
+	}
+	get color() {
+		return this.#color;
+	}
+	set color(value) {
+		if (value !== void 0 && value !== false && !validColors.has(value)) throw new Error("The `color` option must be a valid color or `false` to disable");
+		this.#color = value;
+	}
+	get isEnabled() {
+		return this.#options.isEnabled && !this.#options.isSilent;
+	}
+	set isEnabled(value) {
+		if (typeof value !== "boolean") throw new TypeError("The `isEnabled` option must be a boolean");
+		this.#options.isEnabled = value;
+	}
+	get isSilent() {
+		return this.#options.isSilent;
+	}
+	set isSilent(value) {
+		if (typeof value !== "boolean") throw new TypeError("The `isSilent` option must be a boolean");
+		this.#options.isSilent = value;
+	}
+	frame() {
+		const now = Date.now();
+		if (this.#frameIndex === -1 || now - this.#lastFrameTime >= this.interval) {
+			this.#frameIndex = (this.#frameIndex + 1) % this.#spinner.frames.length;
+			this.#lastFrameTime = now;
+		}
+		const { frames } = this.#spinner;
+		let frame = frames[this.#frameIndex];
+		if (this.#color) frame = chalk[this.#color](frame);
+		const line = this.#buildOutputLine(frame, this.text, this.#options.prefixText, this.#options.suffixText);
+		return " ".repeat(this.#options.indent) + line;
+	}
+	clear() {
+		if (!this.isEnabled) return this;
+		this.#clearDisplay();
+		return this;
+	}
+	render() {
+		if (!this.isEnabled || this.#drainHandler || this.#hasUnfinishedLine) return this;
+		let frameContent = this.frame();
+		const useSynchronizedOutput = this.#stream.isTTY;
+		let shouldDisableSynchronizedOutput = false;
+		try {
+			if (useSynchronizedOutput) {
+				this.#internalWrite(() => this.#stream.write(SYNCHRONIZED_OUTPUT_ENABLE));
+				shouldDisableSynchronizedOutput = true;
+			}
+			if (this.#linesToClear > 0) this.#clearDisplay();
+			else if (this.#canMoveCursor) this.#internalWrite(() => this.#stream.cursorTo(0));
+			const columns = this.#columns;
+			let layout = layOut(frameContent, columns);
+			const maxRows = this.#stream.rows > 1 ? this.#stream.rows - 1 : void 0;
+			if (layout.rows.length > maxRows) {
+				let message = TRUNCATION_MESSAGE;
+				while (message.length > 1 && rowCount(message, columns) > maxRows) message = message.slice(0, -1);
+				let rowBudget = maxRows - rowCount(message, columns);
+				const keptLines = [];
+				for (const line of frameContent.split("\n")) {
+					const lineRows = layOut(line, columns).rows;
+					if (lineRows.length > rowBudget) {
+						keptLines.push(...lineRows.slice(0, rowBudget).map((cells) => cells.join("")));
+						break;
+					}
+					keptLines.push(line);
+					rowBudget -= lineRows.length;
+				}
+				frameContent = [...keptLines, STYLE_RESET + message].join("\n");
+				layout = layOut(frameContent, columns);
+			}
+			if (this.#internalWrite(() => this.#stream.write(frameContent)) === false && this.#stream.isTTY) {
+				this.#drainHandler = () => {
+					this.#drainHandler = void 0;
+					this.#tryRender();
+				};
+				this.#stream.once("drain", this.#drainHandler);
+			}
+			this.#linesToClear = layout.rows.length;
+			this.#renderedFrame = layout.expandedText;
+			this.#renderedColumns = columns;
+		} finally {
+			if (shouldDisableSynchronizedOutput) this.#internalWrite(() => this.#stream.write(SYNCHRONIZED_OUTPUT_DISABLE));
+		}
+		return this;
+	}
+	start(text) {
+		if (text !== void 0) this.text = text;
+		if (this.isSpinning || this.isSilent) return this;
+		if (!this.isEnabled) {
+			const symbol = this.text ? "-" : "";
+			const line = " ".repeat(this.#options.indent) + this.#buildOutputLine(symbol, this.text, this.#options.prefixText, this.#options.suffixText);
+			if (line.trim() !== "") this.#internalWrite(() => this.#stream.write(line + "\n"));
+			return this;
+		}
+		if (this.#options.hideCursor) cliCursor.hide(this.#stream);
+		if (this.#options.discardStdin && process$2.stdin.isTTY) {
+			stdin_discarder_default.start();
+			this.#isDiscardingStdin = true;
+		}
+		this.#installHook();
+		try {
+			this.render();
+		} catch (error) {
+			this.#release();
+			this.#showCursor();
+			throw error;
+		}
+		this.#startRenderTimer();
+		return this;
+	}
+	stop() {
+		const wasSpinning = this.isSpinning;
+		this.#release();
+		try {
+			this.#clearDisplay();
+		} catch {}
+		if (wasSpinning) this.#showCursor();
+		return this;
+	}
+	succeed(text) {
+		return this.stopAndPersist({
+			symbol: success,
+			text
+		});
+	}
+	fail(text) {
+		return this.stopAndPersist({
+			symbol: error,
+			text
+		});
+	}
+	warn(text) {
+		return this.stopAndPersist({
+			symbol: warning,
+			text
+		});
+	}
+	info(text) {
+		return this.stopAndPersist({
+			symbol: info$1,
+			text
+		});
+	}
+	stopAndPersist(options) {
+		const hasUnfinishedLine = this.#hasUnfinishedLine;
+		this.stop();
+		if (this.isSilent) return this;
+		const symbolText = String(options?.symbol ?? " ");
+		const renderedSymbol = this.isEnabled && this.#stream.isTTY ? symbolText : stripVTControlCharacters(symbolText);
+		const text = options?.text ?? this.text;
+		const prefixText = options?.prefixText ?? this.#options.prefixText;
+		const suffixText = options?.suffixText ?? this.#options.suffixText;
+		const textToWrite = (hasUnfinishedLine ? "\n" : "") + " ".repeat(this.#options.indent) + this.#buildOutputLine(renderedSymbol, text, prefixText, suffixText) + "\n";
+		this.#internalWrite(() => this.#stream.write(textToWrite));
+		return this;
+	}
+};
+function ora(options) {
+	return new Ora(options);
+}
+// src/execute.ts
+const SECRET_ENV_KEYS = [
+	"DATABASE_URL",
+	"DATABASE_URI",
+	"POSTGRES_URL",
+	"DATABASE_URL_STAGING_UNPOOLED",
+	"DATABASE_URL_STAGING",
+	"DATABASE_URL_PRODUCTION_UNPOOLED",
+	"DATABASE_URL_PRODUCTION"
+];
+const DATABASE_URL_REFERENCE = "%DATABASE_URL%";
+function executeCommand(input) {
+	const secrets = collectSecrets(input.env, input.argv);
+	if (input.argv.length === 0 || !input.argv[0]) {
+		ora().fail("No command to run.");
+		return Promise.resolve(1);
+	}
+	if (process.platform === "win32") {
+		const blocked = windowsBlockReason(input.argv, readDatabaseUrl(input.env));
+		if (blocked) {
+			ora().fail(redact(blocked, secrets));
+			return Promise.resolve(1);
+		}
+	}
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (code) => {
+			if (settled) return;
+			settled = true;
+			resolve(code);
+		};
+		let child;
+		try {
+			child = spawnCommand(input.argv, input.cwd, { ...input.env });
+		} catch (error) {
+			ora().fail(redact(error instanceof Error ? error.message : String(error), secrets));
+			finish(1);
+			return;
+		}
+		child.on("error", (error) => {
+			ora().fail(redact(error.message, secrets));
+			finish(1);
+		});
+		child.on("close", (code, signal) => {
+			if (settled) return;
+			if (signal) {
+				const status = exitCodeForSignal(signal);
+				ora().fail(`Command failed (exit ${status}).`);
+				finish(status);
+				return;
+			}
+			if (code === 0) {
+				if (input.announceSuccess !== false && input.successLine) ora().succeed(redact(input.successLine, secrets));
+				finish(0);
+				return;
+			}
+			const status = code ?? 1;
+			ora().fail(`Command failed (exit ${status}).`);
+			finish(status);
+		});
+	});
+}
+const MAX_COLLECTED_BYTES = 2097152;
+function streamCommand(input) {
+	const secrets = collectSecrets(input.env, input.argv);
+	const echo = input.echo !== false;
+	if (input.argv.length === 0 || !input.argv[0]) return Promise.resolve({
+		status: 1,
+		output: "No command to run.",
+		truncated: false
+	});
+	if (process.platform === "win32") {
+		const blocked = windowsBlockReason(input.argv, readDatabaseUrl(input.env));
+		if (blocked) return Promise.resolve({
+			status: 1,
+			output: redact(blocked, secrets),
+			truncated: false
+		});
+	}
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (status, output, truncated) => {
+			if (settled) return;
+			settled = true;
+			resolve({
+				status,
+				output,
+				truncated
+			});
+		};
+		let child;
+		try {
+			child = spawnCommand(input.argv, input.cwd, { ...input.env }, "pipe");
+		} catch (error) {
+			finish(1, redact(error instanceof Error ? error.message : String(error), secrets), false);
+			return;
+		}
+		const stdout = child.stdout;
+		const stderr = child.stderr;
+		if (!stdout || !stderr) {
+			child.kill("SIGKILL");
+			finish(1, "Could not read the command output.", false);
+			return;
+		}
+		const chunks = [];
+		let total = 0;
+		let truncated = false;
+		const take = (chunk, stream) => {
+			if (echo) stream.write(chunk);
+			if (truncated) return;
+			if (total + chunk.length > MAX_COLLECTED_BYTES) {
+				truncated = true;
+				return;
+			}
+			chunks.push(chunk);
+			total += chunk.length;
+		};
+		stdout.on("data", (chunk) => take(chunk, process.stdout));
+		stderr.on("data", (chunk) => take(chunk, process.stderr));
+		child.on("error", (error) => {
+			finish(1, redact(error.message, secrets), truncated);
+		});
+		child.on("close", (code, signal) => {
+			const output = Buffer.concat(chunks).toString("utf8");
+			if (signal) {
+				finish(exitCodeForSignal(signal), output, truncated);
+				return;
+			}
+			finish(code ?? 1, output, truncated);
+		});
+	});
+}
+function spawnCommand(argv, cwd, env, mode = "inherit") {
+	const file = argv[0];
+	if (!file) throw new Error("No command to run.");
+	const stdio = mode === "pipe" ? [
+		"ignore",
+		"pipe",
+		"pipe"
+	] : "inherit";
+	if (process.platform === "win32") {
+		const command = windowsCommandLine(argv, readDatabaseUrl(env));
+		return spawn(command, {
+			cwd,
+			env,
+			stdio,
+			shell: true,
+			windowsHide: true
+		});
+	}
+	return spawn(file, argv.slice(1), {
+		cwd,
+		env,
+		stdio,
+		shell: false
+	});
+}
+function readDatabaseUrl(env) {
+	const value = env.DATABASE_URL;
+	if (typeof value !== "string" || value.length === 0) return void 0;
+	return value;
+}
+function windowsBlockReason(argv, databaseUrl) {
+	if (databaseUrl !== void 0 && argv.some((arg) => arg.includes(databaseUrl)) && databaseUrl !== void 0 && hasCmdBreakout(databaseUrl)) return "The database URL contains characters that cannot be passed safely on Windows.";
+	if (argv.some((arg) => hasCmdBreakout(arg))) return "Command arguments contain characters that cannot be passed safely on Windows.";
+	return null;
+}
+function hasCmdBreakout(value) {
+	return value.includes("\"") || value.includes("\r") || value.includes("\n") || value.includes("\0");
+}
+function windowsCommandLine(argv, databaseUrl) {
+	return argv.map((arg) => quoteCmdArg(preferDatabaseUrl(arg, databaseUrl))).join(" ");
+}
+function preferDatabaseUrl(arg, databaseUrl) {
+	if (!databaseUrl || hasCmdBreakout(databaseUrl)) return arg;
+	if (arg === databaseUrl) return DATABASE_URL_REFERENCE;
+	const suffix = `=${databaseUrl}`;
+	if (arg.endsWith(suffix)) return `${arg.slice(0, -databaseUrl.length)}${DATABASE_URL_REFERENCE}`;
+	return arg;
+}
+function quoteCmdArg(arg) {
+	const sentinel = "\0";
+	return `"${arg.replaceAll(DATABASE_URL_REFERENCE, sentinel).replaceAll("\"", "\"\"").replaceAll("%", "\"^%\"").replaceAll(sentinel, DATABASE_URL_REFERENCE)}"`;
+}
+function exitCodeForSignal(signal) {
+	const numeric = constants.signals[signal];
+	if (typeof numeric !== "number") return 1;
+	return 128 + numeric;
+}
+function collectSecrets(env, argv) {
+	const secrets = [];
+	for (const key of SECRET_ENV_KEYS) {
+		const value = env[key];
+		if (typeof value === "string") pushSecret(secrets, value, true);
+	}
+	for (const value of Object.values(env)) if (typeof value === "string" && value.includes("://")) pushSecret(secrets, value, false);
+	for (const arg of argv) {
+		if (arg.includes("://")) pushSecret(secrets, arg, false);
+		const equals = arg.indexOf("=");
+		if (equals !== -1) pushSecret(secrets, arg.slice(equals + 1), false);
+	}
+	secrets.sort((left, right) => right.length - left.length);
+	return secrets;
+}
+function pushSecret(secrets, value, trustedKey) {
+	if (value.length < 8) return;
+	if (!trustedKey && !value.includes("://")) return;
+	if (!secrets.includes(value)) secrets.push(value);
+}
+function redact(text, secrets) {
+	let redacted = text;
+	for (const secret of secrets) redacted = redacted.replaceAll(secret, "[redacted]");
+	return redacted;
+}
+// src/config.ts
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DEFAULT_CONFIG = {
+	migrationsDir: null,
+	schemaFile: ".env.schema",
+	dbEnvVar: "DATABASE_URL",
+	targets: null,
+	extraEnvVars: [],
+	baseBranch: null,
+	remote: "origin",
+	commitMessage: "chore: migrations"
+};
+function parseSandpiperConfig(value) {
+	if (value === void 0) return {
+		...DEFAULT_CONFIG,
+		extraEnvVars: []
+	};
+	if (!isRecord$3(value)) throw new ProjectError("sandpiper in package.json must be an object.");
+	return {
+		migrationsDir: readOptionalPath(value.migrationsDir, "sandpiper.migrationsDir"),
+		schemaFile: readPath(value.schemaFile, "sandpiper.schemaFile", DEFAULT_CONFIG.schemaFile),
+		dbEnvVar: readIdentifier(value.dbEnvVar, "sandpiper.dbEnvVar", DEFAULT_CONFIG.dbEnvVar),
+		targets: readTargets(value.targets),
+		extraEnvVars: readExtraEnvVars(value.extraEnvVars),
+		baseBranch: readOptionalBranch(value.baseBranch),
+		remote: readRemote(value.remote),
+		commitMessage: readCommitMessage(value.commitMessage)
+	};
+}
+function safeRelative(value) {
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > 200) return null;
+	if (trimmed.includes("\0") || trimmed.includes("\\")) return null;
+	const normalized = trimmed.replace(/\/+$/g, "").replace(/^\.\//, "");
+	if (!normalized || normalized === ".") return null;
+	const segments = normalized.split("/");
+	if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) return null;
+	if (segments[0]?.startsWith("-")) return null;
+	return segments.join("/");
+}
+function isSafeBranch(value) {
+	return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,150}$/.test(value) && !value.includes("..") && !value.endsWith("/") && !value.includes("@{") && !value.includes("~") && !value.startsWith("-");
+}
+function isSafeRemote(value) {
+	return /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(value);
+}
+function isInside(root, target) {
+	const from = resolve(root);
+	const to = resolve(target);
+	const between = relative(from, to);
+	return between === "" || !between.startsWith(`..${sep}`) && between !== ".." && !between.startsWith("..");
+}
+function readOptionalPath(value, label) {
+	if (value === void 0) return null;
+	if (typeof value !== "string") throw new ProjectError(`${label} must be a relative path.`);
+	const safe = safeRelative(value);
+	if (!safe) throw new ProjectError(`${label} must be a relative path inside the project.`);
+	return safe;
+}
+function readPath(value, label, fallback) {
+	if (value === void 0) return fallback;
+	return readOptionalPath(value, label) ?? fallback;
+}
+function readIdentifier(value, label, fallback) {
+	if (value === void 0) return fallback;
+	if (typeof value !== "string" || !IDENTIFIER.test(value)) throw new ProjectError(`${label} must be an environment variable name.`);
+	return value;
+}
+function readTargets(value) {
+	if (value === void 0) return null;
+	if (!isRecord$3(value)) throw new ProjectError("sandpiper.targets must be an object.");
+	const targets = {};
+	for (const [label, spec] of Object.entries(value)) {
+		if (label === "__proto__" || label === "constructor" || label === "prototype") continue;
+		const clean = sanitizeLabel(label);
+		if (!clean) throw new ProjectError("sandpiper.targets has a label Sandpiper cannot show.");
+		if (Object.hasOwn(targets, clean)) throw new ProjectError(`sandpiper.targets repeats the label "${clean}".`);
+		targets[clean] = readTargetSpec(clean, spec);
+	}
+	return targets;
+}
+function readTargetSpec(label, spec) {
+	if (typeof spec === "string") {
+		if (!IDENTIFIER.test(spec)) throw new ProjectError(`sandpiper.targets.${label} must name an environment variable.`);
+		return { key: spec };
+	}
+	if (!isRecord$3(spec) || typeof spec.key !== "string" || !IDENTIFIER.test(spec.key)) throw new ProjectError(`sandpiper.targets.${label} must be a variable name or { key, requiresMerge }.`);
+	const target = { key: spec.key };
+	if (spec.requiresMerge !== void 0) {
+		if (typeof spec.requiresMerge !== "boolean") throw new ProjectError(`sandpiper.targets.${label}.requiresMerge must be true or false.`);
+		target.requiresMerge = spec.requiresMerge;
+	}
+	return target;
+}
+function readExtraEnvVars(value) {
+	if (value === void 0) return [];
+	if (!Array.isArray(value)) throw new ProjectError("sandpiper.extraEnvVars must be an array.");
+	if (value.length > 20) throw new ProjectError("sandpiper.extraEnvVars has more than 20 entries.");
+	const names = [];
+	for (const entry of value) {
+		if (typeof entry !== "string" || !IDENTIFIER.test(entry)) throw new ProjectError("sandpiper.extraEnvVars entries must be environment variable names.");
+		if (!names.includes(entry)) names.push(entry);
+	}
+	return names;
+}
+function readOptionalBranch(value) {
+	if (value === void 0) return null;
+	if (typeof value !== "string" || !isSafeBranch(value)) throw new ProjectError("sandpiper.baseBranch must be a branch name.");
+	return value;
+}
+function readRemote(value) {
+	if (value === void 0) return DEFAULT_CONFIG.remote;
+	if (typeof value !== "string" || !isSafeRemote(value)) throw new ProjectError("sandpiper.remote must be a git remote name.");
+	return value;
+}
+function readCommitMessage(value) {
+	if (value === void 0) return DEFAULT_CONFIG.commitMessage;
+	if (typeof value !== "string") throw new ProjectError("sandpiper.commitMessage must be a string.");
+	const cleaned = sanitizeLabel(value);
+	if (!cleaned) throw new ProjectError("sandpiper.commitMessage is empty.");
+	return cleaned.length > 200 ? cleaned.slice(0, 200) : cleaned;
+}
+function sanitizeLabel(value) {
+	let cleaned = "";
+	for (const character of value) {
+		const code = character.codePointAt(0);
+		if (code === void 0 || code < 32 || code === 127) continue;
+		cleaned += character;
+	}
+	return cleaned.trim().slice(0, 80);
+}
+function isRecord$3(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+// src/mask.ts
+function maskUri(uri) {
+	if (uri.startsWith("file:")) return sanitizeDisplay(uri, 200);
+	try {
+		const url = new URL(uri);
+		const pathname = url.pathname === "/" ? "" : url.pathname;
+		return sanitizeDisplay(`${url.protocol}//${url.host}${pathname}`, 200);
+	} catch {
+		return "(unparseable URI)";
+	}
+}
+function poolerWarning(uri) {
+	if (uri.startsWith("file:")) return null;
+	let hostname = "";
+	try {
+		hostname = new URL(uri).hostname;
+	} catch {
+		return null;
+	}
+	if (!/-pooler\b|pooler\./i.test(hostname)) return null;
+	return `${maskUri(uri)} looks like a pooled connection. Migrations should use the unpooled URL.`;
+}
+function sanitizeDisplay(text, max = 240) {
+	let cleaned = "";
+	for (const character of text) {
+		const code = character.codePointAt(0);
+		if (code === void 0 || code < 32 || code === 127) continue;
+		cleaned += character;
+	}
+	const trimmed = cleaned.trim();
+	if (trimmed.length <= max) return trimmed;
+	return `${trimmed.slice(0, max)}...`;
+}
+function redactUrls(text) {
+	return text.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, (match) => {
+		const trimmed = match.replace(/[),.;]+$/g, "");
+		const suffix = match.slice(trimmed.length);
+		if (/^op:\/\//i.test(trimmed) || /^file:/i.test(trimmed)) return `${sanitizeDisplay(trimmed, 180)}${suffix}`;
+		return `${maskUri(trimmed)}${suffix}`;
+	}).replace(/[^\s:/]+:[^@\s/]+@[^\s/]+/g, "[redacted]");
+}
+const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+function stripAnsi(text) {
+	return text.replace(ANSI_COLOR, "");
+}
+function publicHost(host) {
+	const clean = sanitizeDisplay(host, 200);
+	if (!clean || clean.includes("@") || /\s/.test(clean)) return "(unparseable URI)";
+	return clean;
+}
+// src/git.ts
+function runGit(cwd, args, timeout = 3e4) {
+	let result;
+	try {
+		result = spawnSync("git", args, {
+			cwd,
+			encoding: "utf8",
+			maxBuffer: 16777216,
+			timeout,
+			stdio: [
+				"ignore",
+				"pipe",
+				"pipe"
+			],
+			env: {
+				...process.env,
+				GIT_TERMINAL_PROMPT: "0"
+			}
+		});
+	} catch {
+		return {
+			status: 1,
+			stdout: "",
+			stderr: "",
+			error: "Could not run git."
+		};
+	}
+	if (result.error) {
+		const code = result.error.code;
+		if (code === "ENOENT") return {
+			status: 1,
+			stdout: "",
+			stderr: "",
+			error: "git was not found on PATH."
+		};
+		if (code === "ETIMEDOUT") return {
+			status: 1,
+			stdout: "",
+			stderr: "",
+			error: "git timed out."
+		};
+		return {
+			status: 1,
+			stdout: "",
+			stderr: "",
+			error: "Could not run git."
+		};
+	}
+	return {
+		status: result.status ?? 1,
+		stdout: typeof result.stdout === "string" ? result.stdout : "",
+		stderr: typeof result.stderr === "string" ? result.stderr : ""
+	};
+}
+function gitInherit(cwd, args) {
+	const result = spawnSync("git", args, {
+		cwd,
+		stdio: "inherit",
+		env: process.env
+	});
+	if (result.error) return 1;
+	return result.status ?? 1;
+}
+function currentBranch(cwd) {
+	const result = runGit(cwd, [
+		"rev-parse",
+		"--abbrev-ref",
+		"HEAD"
+	]);
+	if (result.status !== 0) return null;
+	const name = result.stdout.trim();
+	if (!name || !isSafeBranch(name)) return null;
+	return name;
+}
+function fetchBaseBranch(cwd, remote, baseBranch) {
+	if (!isSafeRemote(remote)) return {
+		ok: false,
+		message: "The configured git remote is not usable."
+	};
+	if (baseBranch) {
+		if (!isSafeBranch(baseBranch)) return {
+			ok: false,
+			message: "The configured base branch is not usable."
+		};
+		const fetched = runGit(cwd, [
+			"fetch",
+			"--quiet",
+			remote,
+			baseBranch
+		], 12e4);
+		if (fetched.error || fetched.status !== 0) return {
+			ok: false,
+			message: `Could not fetch ${remote}/${baseBranch}.`
+		};
+		return {
+			ok: true,
+			branch: baseBranch
+		};
+	}
+	const staging = runGit(cwd, [
+		"fetch",
+		"--quiet",
+		remote,
+		"staging"
+	], 12e4);
+	if (!staging.error && staging.status === 0) return {
+		ok: true,
+		branch: "staging"
+	};
+	const head = runGit(cwd, [
+		"ls-remote",
+		"--symref",
+		remote,
+		"HEAD"
+	], 12e4);
+	if (head.error || head.status !== 0) return {
+		ok: false,
+		message: `Could not fetch the base branch from ${remote}.`
+	};
+	const fallback = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(head.stdout)?.[1];
+	if (!fallback || !isSafeBranch(fallback)) return {
+		ok: false,
+		message: `Could not read the default branch on ${remote}.`
+	};
+	const fetched = runGit(cwd, [
+		"fetch",
+		"--quiet",
+		remote,
+		fallback
+	], 12e4);
+	if (fetched.error || fetched.status !== 0) return {
+		ok: false,
+		message: `Could not fetch ${remote}/${fallback}.`
+	};
+	return {
+		ok: true,
+		branch: fallback
+	};
+}
+function commitsBehind(cwd, remote, branch) {
+	if (!isSafeRemote(remote) || !isSafeBranch(branch)) return null;
+	const result = runGit(cwd, [
+		"rev-list",
+		"--count",
+		`HEAD..${remote}/${branch}`
+	]);
+	if (result.status !== 0) return null;
+	const count = Number(result.stdout.trim());
+	if (!Number.isInteger(count) || count < 0) return null;
+	return count;
+}
+function migrationsDirty(cwd, dir) {
+	const result = runGit(cwd, [
+		"status",
+		"--porcelain",
+		"--",
+		dir
+	]);
+	if (result.error) return { error: result.error };
+	if (result.status !== 0) return { error: "Could not check whether the migrations folder has uncommitted changes." };
+	return { dirty: result.stdout.trim().length > 0 };
+}
+function unpushedState(cwd, dir) {
+	const result = runGit(cwd, [
+		"log",
+		"--oneline",
+		"@{u}..HEAD",
+		"--",
+		dir
+	]);
+	if (result.status !== 0) return "no-upstream";
+	if (result.stdout.trim()) return "unpushed";
+	return "clean";
+}
+function stagedFiles(cwd) {
+	const result = runGit(cwd, [
+		"diff",
+		"--cached",
+		"--name-only"
+	]);
+	if (result.error) return { error: result.error };
+	if (result.status !== 0) return { error: "Could not read the git index." };
+	return result.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+}
+function worktreeStatus(cwd) {
+	const result = runGit(cwd, ["status", "--porcelain"]);
+	if (result.error) return { error: result.error };
+	if (result.status !== 0) return { error: "Could not read git status." };
+	return result.stdout.split("\n").filter((line) => line.length > 0);
+}
+function addedFiles(cwd, fromSha, dir) {
+	if (!/^[0-9a-f]{40}$/i.test(fromSha)) return null;
+	const result = runGit(cwd, [
+		"diff",
+		"--name-only",
+		"--diff-filter=A",
+		fromSha,
+		"HEAD",
+		"--",
+		dir
+	]);
+	if (result.status !== 0) return null;
+	return result.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+}
+function mergeBase(cwd, remote, branch) {
+	if (!isSafeRemote(remote) || !isSafeBranch(branch)) return null;
+	const result = runGit(cwd, [
+		"merge-base",
+		"HEAD",
+		`${remote}/${branch}`
+	]);
+	if (result.status !== 0) return null;
+	const sha = result.stdout.trim();
+	if (!/^[0-9a-f]{40}$/i.test(sha)) return null;
+	return sha;
+}
+function hasCommit(cwd, rev) {
+	if (!isSafeRevision(rev)) return false;
+	return runGit(cwd, [
+		"cat-file",
+		"-e",
+		`${rev}^{commit}`
+	]).status === 0;
+}
+function commitHasPath(cwd, rev, file) {
+	if (!isSafeRevision(rev)) return false;
+	if (file.startsWith("-") || file.includes("\0") || file.includes("..")) return false;
+	return runGit(cwd, [
+		"cat-file",
+		"-e",
+		`${rev}:./${file}`
+	]).status === 0;
+}
+function hasUpstream(cwd) {
+	const result = runGit(cwd, [
+		"rev-parse",
+		"--abbrev-ref",
+		"@{u}"
+	]);
+	return result.status === 0 && result.stdout.trim().length > 0;
+}
+function shortHead(cwd) {
+	const result = runGit(cwd, [
+		"rev-parse",
+		"--short",
+		"HEAD"
+	]);
+	if (result.status !== 0) return null;
+	const sha = result.stdout.trim();
+	if (!/^[0-9a-f]{4,40}$/i.test(sha)) return null;
+	return sha;
+}
+function gitIdentity(cwd) {
+	for (const key of ["user.name", "user.email"]) {
+		const result = runGit(cwd, ["config", key]);
+		const value = sanitizeDisplay(result.stdout, 120);
+		if (result.status === 0 && value) return value;
+	}
+	return "unknown";
+}
+function isSafeRevision(rev) {
+	if (/^[0-9a-f]{40}$/i.test(rev)) return true;
+	const slash = rev.indexOf("/");
+	if (slash <= 0) return false;
+	return isSafeRemote(rev.slice(0, slash)) && isSafeBranch(rev.slice(slash + 1));
+}
 // node_modules/.pnpm/@inquirer+core@12.1.1_@types+node@24.19.4/node_modules/@inquirer/core/dist/lib/key.js
 const keybindingLookup = /* @__PURE__ */ new Set(["emacs", "vim"]);
 function isKeybinding(value) {
@@ -3642,7 +7922,7 @@ function useEffect(cb, depArray) {
 	});
 }
 // node_modules/.pnpm/@inquirer+figures@2.1.1/node_modules/@inquirer/figures/dist/index.js
-function isUnicodeSupported$1() {
+function isUnicodeSupported() {
 	if (!process$2.platform.startsWith("win")) return process$2.env["TERM"] !== "linux";
 	return Boolean(process$2.env["CI"]) || Boolean(process$2.env["WT_SESSION"]) || Boolean(process$2.env["TERMINUS_SUBLIME"]) || process$2.env["ConEmuTask"] === "{cmd::Cmder}" || process$2.env["TERM_PROGRAM"] === "Terminus-Sublime" || process$2.env["TERM_PROGRAM"] === "vscode" || process$2.env["TERM"] === "xterm-256color" || process$2.env["TERM"] === "alacritty" || process$2.env["TERMINAL_EMULATOR"] === "JetBrains-JediTerm";
 }
@@ -3922,7 +8202,7 @@ const fallbackSymbols = {
 	...common,
 	...specialFallbackSymbols
 };
-const figures = isUnicodeSupported$1() ? mainSymbols : fallbackSymbols;
+const figures = isUnicodeSupported() ? mainSymbols : fallbackSymbols;
 Object.entries(specialMainSymbols);
 // node_modules/.pnpm/@inquirer+core@12.1.1_@types+node@24.19.4/node_modules/@inquirer/core/dist/lib/theme.js
 const defaultTheme = {
@@ -4484,7 +8764,7 @@ function withResolver() {
 		reject
 	};
 }
-// node_modules/.pnpm/signal-exit@4.1.0/node_modules/signal-exit/dist/mjs/signals.js
+// node_modules/.pnpm/@inquirer+ansi@2.1.1/node_modules/@inquirer/ansi/dist/index.js
 var import_lib$2 = /* @__PURE__ */ __toESM((/* @__PURE__ */ __commonJSMin(((exports, module) => {
 	const Stream = __require("stream");
 	var MuteStream = class extends Stream {
@@ -4581,203 +8861,6 @@ var import_lib$2 = /* @__PURE__ */ __toESM((/* @__PURE__ */ __commonJSMin(((expo
 	};
 	module.exports = MuteStream;
 })))(), 1);
-/**
-* This is not the set of all possible signals.
-*
-* It IS, however, the set of all signals that trigger
-* an exit on either Linux or BSD systems.  Linux is a
-* superset of the signal names supported on BSD, and
-* the unknown signals just fail to register, so we can
-* catch that easily enough.
-*
-* Windows signals are a different set, since there are
-* signals that terminate Windows processes, but don't
-* terminate (or don't even exist) on Posix systems.
-*
-* Don't bother with SIGKILL.  It's uncatchable, which
-* means that we can't fire any callbacks anyway.
-*
-* If a user does happen to register a handler on a non-
-* fatal signal like SIGWINCH or something, and then
-* exit, it'll end up firing `process.emit('exit')`, so
-* the handler will be fired anyway.
-*
-* SIGBUS, SIGFPE, SIGSEGV and SIGILL, when not raised
-* artificially, inherently leave the process in a
-* state from which it is not safe to try and enter JS
-* listeners.
-*/
-const signals = [];
-signals.push("SIGHUP", "SIGINT", "SIGTERM");
-if (process.platform !== "win32") signals.push("SIGALRM", "SIGABRT", "SIGVTALRM", "SIGXCPU", "SIGXFSZ", "SIGUSR2", "SIGTRAP", "SIGSYS", "SIGQUIT", "SIGIOT");
-if (process.platform === "linux") signals.push("SIGIO", "SIGPOLL", "SIGPWR", "SIGSTKFLT");
-// node_modules/.pnpm/signal-exit@4.1.0/node_modules/signal-exit/dist/mjs/index.js
-const processOk = (process) => !!process && typeof process === "object" && typeof process.removeListener === "function" && typeof process.emit === "function" && typeof process.reallyExit === "function" && typeof process.listeners === "function" && typeof process.kill === "function" && typeof process.pid === "number" && typeof process.on === "function";
-const kExitEmitter = Symbol.for("signal-exit emitter");
-const global = globalThis;
-const ObjectDefineProperty = Object.defineProperty.bind(Object);
-var Emitter = class {
-	emitted = {
-		afterExit: false,
-		exit: false
-	};
-	listeners = {
-		afterExit: [],
-		exit: []
-	};
-	count = 0;
-	id = Math.random();
-	constructor() {
-		if (global[kExitEmitter]) return global[kExitEmitter];
-		ObjectDefineProperty(global, kExitEmitter, {
-			value: this,
-			writable: false,
-			enumerable: false,
-			configurable: false
-		});
-	}
-	on(ev, fn) {
-		this.listeners[ev].push(fn);
-	}
-	removeListener(ev, fn) {
-		const list = this.listeners[ev];
-		const i = list.indexOf(fn);
-		/* c8 ignore start */
-		if (i === -1) return;
-		/* c8 ignore stop */
-		if (i === 0 && list.length === 1) list.length = 0;
-		else list.splice(i, 1);
-	}
-	emit(ev, code, signal) {
-		if (this.emitted[ev]) return false;
-		this.emitted[ev] = true;
-		let ret = false;
-		for (const fn of this.listeners[ev]) ret = fn(code, signal) === true || ret;
-		if (ev === "exit") ret = this.emit("afterExit", code, signal) || ret;
-		return ret;
-	}
-};
-var SignalExitBase = class {};
-const signalExitWrap = (handler) => {
-	return {
-		onExit(cb, opts) {
-			return handler.onExit(cb, opts);
-		},
-		load() {
-			return handler.load();
-		},
-		unload() {
-			return handler.unload();
-		}
-	};
-};
-var SignalExitFallback = class extends SignalExitBase {
-	onExit() {
-		return () => {};
-	}
-	load() {}
-	unload() {}
-};
-var SignalExit = class extends SignalExitBase {
-	/* c8 ignore start */
-	#hupSig = process$1.platform === "win32" ? "SIGINT" : "SIGHUP";
-	/* c8 ignore stop */
-	#emitter = new Emitter();
-	#process;
-	#originalProcessEmit;
-	#originalProcessReallyExit;
-	#sigListeners = {};
-	#loaded = false;
-	constructor(process) {
-		super();
-		this.#process = process;
-		this.#sigListeners = {};
-		for (const sig of signals) this.#sigListeners[sig] = () => {
-			const listeners = this.#process.listeners(sig);
-			let { count } = this.#emitter;
-			/* c8 ignore start */
-			const p = process;
-			if (typeof p.__signal_exit_emitter__ === "object" && typeof p.__signal_exit_emitter__.count === "number") count += p.__signal_exit_emitter__.count;
-			/* c8 ignore stop */
-			if (listeners.length === count) {
-				this.unload();
-				const ret = this.#emitter.emit("exit", null, sig);
-				/* c8 ignore start */
-				const s = sig === "SIGHUP" ? this.#hupSig : sig;
-				if (!ret) process.kill(process.pid, s);
-			}
-		};
-		this.#originalProcessReallyExit = process.reallyExit;
-		this.#originalProcessEmit = process.emit;
-	}
-	onExit(cb, opts) {
-		/* c8 ignore start */
-		if (!processOk(this.#process)) return () => {};
-		/* c8 ignore stop */
-		if (this.#loaded === false) this.load();
-		const ev = opts?.alwaysLast ? "afterExit" : "exit";
-		this.#emitter.on(ev, cb);
-		return () => {
-			this.#emitter.removeListener(ev, cb);
-			if (this.#emitter.listeners["exit"].length === 0 && this.#emitter.listeners["afterExit"].length === 0) this.unload();
-		};
-	}
-	load() {
-		if (this.#loaded) return;
-		this.#loaded = true;
-		this.#emitter.count += 1;
-		for (const sig of signals) try {
-			const fn = this.#sigListeners[sig];
-			if (fn) this.#process.on(sig, fn);
-		} catch (_) {}
-		this.#process.emit = (ev, ...a) => {
-			return this.#processEmit(ev, ...a);
-		};
-		this.#process.reallyExit = (code) => {
-			return this.#processReallyExit(code);
-		};
-	}
-	unload() {
-		if (!this.#loaded) return;
-		this.#loaded = false;
-		signals.forEach((sig) => {
-			const listener = this.#sigListeners[sig];
-			/* c8 ignore start */
-			if (!listener) throw new Error("Listener not defined for signal: " + sig);
-			/* c8 ignore stop */
-			try {
-				this.#process.removeListener(sig, listener);
-			} catch (_) {}
-			/* c8 ignore stop */
-		});
-		this.#process.emit = this.#originalProcessEmit;
-		this.#process.reallyExit = this.#originalProcessReallyExit;
-		this.#emitter.count -= 1;
-	}
-	#processReallyExit(code) {
-		/* c8 ignore start */
-		if (!processOk(this.#process)) return 0;
-		this.#process.exitCode = code || 0;
-		/* c8 ignore stop */
-		this.#emitter.emit("exit", this.#process.exitCode, null);
-		return this.#originalProcessReallyExit.call(this.#process, this.#process.exitCode);
-	}
-	#processEmit(ev, ...args) {
-		const og = this.#originalProcessEmit;
-		if (ev === "exit" && processOk(this.#process)) {
-			if (typeof args[0] === "number") this.#process.exitCode = args[0];
-			/* c8 ignore start */
-			const ret = og.call(this.#process, ev, ...args);
-			/* c8 ignore start */
-			this.#emitter.emit("exit", this.#process.exitCode, null);
-			/* c8 ignore stop */
-			return ret;
-		} else return og.call(this.#process, ev, ...args);
-	}
-};
-const process$1 = globalThis.process;
-const { onExit, load, unload } = signalExitWrap(processOk(process$1) ? new SignalExit(process$1) : new SignalExitFallback());
-// node_modules/.pnpm/@inquirer+ansi@2.1.1/node_modules/@inquirer/ansi/dist/index.js
 const ESC = "\x1B[";
 /** Hide the cursor */
 const cursorHide = "\x1B[?25l";
@@ -5010,7 +9093,7 @@ function isNavigable$1(item) {
 function isChecked(item) {
 	return !Separator.isSeparator(item) && item.checked;
 }
-function toggle$1(item) {
+function toggle(item) {
 	return isSelectable$2(item) ? {
 		...item,
 		checked: !item.checked
@@ -5105,7 +9188,7 @@ var dist_default$8 = createPrompt((config, done) => {
 				if (activeItem.disabled) setError(theme.i18n.disabledError);
 				else {
 					setError(void 0);
-					setItems(items.map((choice, i) => i === active ? toggle$1(choice) : choice));
+					setItems(items.map((choice, i) => i === active ? toggle(choice) : choice));
 				}
 			}
 		} else if (key.name === shortcuts.all) {
@@ -5114,7 +9197,7 @@ var dist_default$8 = createPrompt((config, done) => {
 			setItems(items.map(check(selectAll)));
 		} else if (key.name === shortcuts.invert) {
 			setError(void 0);
-			setItems(items.map(toggle$1));
+			setItems(items.map(toggle));
 		} else if (isNumberKey(key)) {
 			const selectedIndex = Number(key.name) - 1;
 			let selectableIndex = -1;
@@ -5129,7 +9212,7 @@ var dist_default$8 = createPrompt((config, done) => {
 				else {
 					setError(void 0);
 					setActive(position);
-					setItems(items.map((choice, i) => i === position ? toggle$1(choice) : choice));
+					setItems(items.map((choice, i) => i === position ? toggle(choice) : choice));
 				}
 			}
 		}
@@ -20124,9 +24207,9 @@ var dist_default$7 = createPrompt((config, done) => {
 	].filter(Boolean).join(" "), error];
 });
 // node_modules/.pnpm/@inquirer+confirm@6.4.1_@types+node@24.19.4/node_modules/@inquirer/confirm/dist/index.js
-const segmenter$2 = new Intl.Segmenter();
+const segmenter = new Intl.Segmenter();
 function keywordInitial(keyword) {
-	return segmenter$2.segment(keyword).containing(0)?.segment.toLowerCase() ?? "";
+	return segmenter.segment(keyword).containing(0)?.segment.toLowerCase() ?? "";
 }
 const confirmTheme = {
 	keywords: {
@@ -21557,3866 +25640,656 @@ const inquirer = {
 	restoreDefaultPrompts,
 	Separator
 };
-// node_modules/.pnpm/mimic-function@5.0.1/node_modules/mimic-function/index.js
-const copyProperty = (to, from, property, ignoreNonConfigurable) => {
-	if (property === "length" || property === "prototype") return;
-	if (property === "arguments" || property === "caller") return;
-	const toDescriptor = Object.getOwnPropertyDescriptor(to, property);
-	const fromDescriptor = Object.getOwnPropertyDescriptor(from, property);
-	if (!canCopyProperty(toDescriptor, fromDescriptor) && ignoreNonConfigurable) return;
-	Object.defineProperty(to, property, fromDescriptor);
+// src/prompts.ts
+const PHRASES = {
+	reviewed: "reviewed",
+	others: "apply all",
+	mergeGate: "skip merge check",
+	unchecked: "unchecked"
 };
-const canCopyProperty = function(toDescriptor, fromDescriptor) {
-	return toDescriptor === void 0 || toDescriptor.configurable || toDescriptor.writable === fromDescriptor.writable && toDescriptor.enumerable === fromDescriptor.enumerable && toDescriptor.configurable === fromDescriptor.configurable && (toDescriptor.writable || toDescriptor.value === fromDescriptor.value);
-};
-const changePrototype = (to, from) => {
-	const fromPrototype = Object.getPrototypeOf(from);
-	if (fromPrototype === Object.getPrototypeOf(to)) return;
-	Object.setPrototypeOf(to, fromPrototype);
-};
-const wrappedToString = (withName, fromBody) => `/* Wrapped ${withName}*/\n${fromBody}`;
-const toStringDescriptor = Object.getOwnPropertyDescriptor(Function.prototype, "toString");
-const toStringName = Object.getOwnPropertyDescriptor(Function.prototype.toString, "name");
-const changeToString = (to, from, name) => {
-	const withName = name === "" ? "" : `with ${name.trim()}() `;
-	const newToString = wrappedToString.bind(null, withName, from.toString());
-	Object.defineProperty(newToString, "name", toStringName);
-	const { writable, enumerable, configurable } = toStringDescriptor;
-	Object.defineProperty(to, "toString", {
-		value: newToString,
-		writable,
-		enumerable,
-		configurable
-	});
-};
-function mimicFunction(to, from, { ignoreNonConfigurable = false } = {}) {
-	const { name } = to;
-	for (const property of Reflect.ownKeys(from)) copyProperty(to, from, property, ignoreNonConfigurable);
-	changePrototype(to, from);
-	changeToString(to, from, name);
-	return to;
+function warn(message) {
+	ora().warn(chalk.yellowBright(message));
 }
-// node_modules/.pnpm/onetime@7.0.0/node_modules/onetime/index.js
-const calledFunctions = /* @__PURE__ */ new WeakMap();
-const onetime = (function_, options = {}) => {
-	if (typeof function_ !== "function") throw new TypeError("Expected a function");
-	let returnValue;
-	let callCount = 0;
-	const functionName = function_.displayName || function_.name || "<anonymous>";
-	const onetime = function(...arguments_) {
-		calledFunctions.set(onetime, ++callCount);
-		if (callCount === 1) {
-			returnValue = function_.apply(this, arguments_);
-			function_ = void 0;
-		} else if (options.throw === true) throw new Error(`Function \`${functionName}\` can only be called once`);
-		return returnValue;
-	};
-	mimicFunction(onetime, function_);
-	calledFunctions.set(onetime, callCount);
-	return onetime;
-};
-onetime.callCount = (function_) => {
-	if (!calledFunctions.has(function_)) throw new Error(`The given function \`${function_.name}\` is not wrapped by the \`onetime\` package`);
-	return calledFunctions.get(function_);
-};
-// node_modules/.pnpm/restore-cursor@5.1.0/node_modules/restore-cursor/index.js
-const terminal = process$2.stderr.isTTY ? process$2.stderr : process$2.stdout.isTTY ? process$2.stdout : void 0;
-const restoreCursor = terminal ? onetime(() => {
-	onExit(() => {
-		terminal.write("\x1B[?25h");
-	}, { alwaysLast: true });
-}) : () => {};
-// node_modules/.pnpm/cli-cursor@5.0.0/node_modules/cli-cursor/index.js
-let isHidden = false;
-const cliCursor = {};
-cliCursor.show = (writableStream = process$2.stderr) => {
-	if (!writableStream.isTTY) return;
-	isHidden = false;
-	writableStream.write("\x1B[?25h");
-};
-cliCursor.hide = (writableStream = process$2.stderr) => {
-	if (!writableStream.isTTY) return;
-	restoreCursor();
-	isHidden = true;
-	writableStream.write("\x1B[?25l");
-};
-cliCursor.toggle = (force, writableStream) => {
-	if (force !== void 0) isHidden = force;
-	if (isHidden) cliCursor.show(writableStream);
-	else cliCursor.hide(writableStream);
-};
-// node_modules/.pnpm/cli-spinners@3.4.0/node_modules/cli-spinners/spinners.json
-var spinners_default = {
-	dots: {
-		"interval": 80,
-		"frames": [
-			"⠋",
-			"⠙",
-			"⠹",
-			"⠸",
-			"⠼",
-			"⠴",
-			"⠦",
-			"⠧",
-			"⠇",
-			"⠏"
-		]
-	},
-	dots2: {
-		"interval": 80,
-		"frames": [
-			"⣾",
-			"⣽",
-			"⣻",
-			"⢿",
-			"⡿",
-			"⣟",
-			"⣯",
-			"⣷"
-		]
-	},
-	dots3: {
-		"interval": 80,
-		"frames": [
-			"⠋",
-			"⠙",
-			"⠚",
-			"⠞",
-			"⠖",
-			"⠦",
-			"⠴",
-			"⠲",
-			"⠳",
-			"⠓"
-		]
-	},
-	dots4: {
-		"interval": 80,
-		"frames": [
-			"⠄",
-			"⠆",
-			"⠇",
-			"⠋",
-			"⠙",
-			"⠸",
-			"⠰",
-			"⠠",
-			"⠰",
-			"⠸",
-			"⠙",
-			"⠋",
-			"⠇",
-			"⠆"
-		]
-	},
-	dots5: {
-		"interval": 80,
-		"frames": [
-			"⠋",
-			"⠙",
-			"⠚",
-			"⠒",
-			"⠂",
-			"⠂",
-			"⠒",
-			"⠲",
-			"⠴",
-			"⠦",
-			"⠖",
-			"⠒",
-			"⠐",
-			"⠐",
-			"⠒",
-			"⠓",
-			"⠋"
-		]
-	},
-	dots6: {
-		"interval": 80,
-		"frames": [
-			"⠁",
-			"⠉",
-			"⠙",
-			"⠚",
-			"⠒",
-			"⠂",
-			"⠂",
-			"⠒",
-			"⠲",
-			"⠴",
-			"⠤",
-			"⠄",
-			"⠄",
-			"⠤",
-			"⠴",
-			"⠲",
-			"⠒",
-			"⠂",
-			"⠂",
-			"⠒",
-			"⠚",
-			"⠙",
-			"⠉",
-			"⠁"
-		]
-	},
-	dots7: {
-		"interval": 80,
-		"frames": [
-			"⠈",
-			"⠉",
-			"⠋",
-			"⠓",
-			"⠒",
-			"⠐",
-			"⠐",
-			"⠒",
-			"⠖",
-			"⠦",
-			"⠤",
-			"⠠",
-			"⠠",
-			"⠤",
-			"⠦",
-			"⠖",
-			"⠒",
-			"⠐",
-			"⠐",
-			"⠒",
-			"⠓",
-			"⠋",
-			"⠉",
-			"⠈"
-		]
-	},
-	dots8: {
-		"interval": 80,
-		"frames": [
-			"⠁",
-			"⠁",
-			"⠉",
-			"⠙",
-			"⠚",
-			"⠒",
-			"⠂",
-			"⠂",
-			"⠒",
-			"⠲",
-			"⠴",
-			"⠤",
-			"⠄",
-			"⠄",
-			"⠤",
-			"⠠",
-			"⠠",
-			"⠤",
-			"⠦",
-			"⠖",
-			"⠒",
-			"⠐",
-			"⠐",
-			"⠒",
-			"⠓",
-			"⠋",
-			"⠉",
-			"⠈",
-			"⠈"
-		]
-	},
-	dots9: {
-		"interval": 80,
-		"frames": [
-			"⢹",
-			"⢺",
-			"⢼",
-			"⣸",
-			"⣇",
-			"⡧",
-			"⡗",
-			"⡏"
-		]
-	},
-	dots10: {
-		"interval": 80,
-		"frames": [
-			"⢄",
-			"⢂",
-			"⢁",
-			"⡁",
-			"⡈",
-			"⡐",
-			"⡠"
-		]
-	},
-	dots11: {
-		"interval": 100,
-		"frames": [
-			"⠁",
-			"⠂",
-			"⠄",
-			"⡀",
-			"⢀",
-			"⠠",
-			"⠐",
-			"⠈"
-		]
-	},
-	dots12: {
-		"interval": 80,
-		"frames": [
-			"⢀⠀",
-			"⡀⠀",
-			"⠄⠀",
-			"⢂⠀",
-			"⡂⠀",
-			"⠅⠀",
-			"⢃⠀",
-			"⡃⠀",
-			"⠍⠀",
-			"⢋⠀",
-			"⡋⠀",
-			"⠍⠁",
-			"⢋⠁",
-			"⡋⠁",
-			"⠍⠉",
-			"⠋⠉",
-			"⠋⠉",
-			"⠉⠙",
-			"⠉⠙",
-			"⠉⠩",
-			"⠈⢙",
-			"⠈⡙",
-			"⢈⠩",
-			"⡀⢙",
-			"⠄⡙",
-			"⢂⠩",
-			"⡂⢘",
-			"⠅⡘",
-			"⢃⠨",
-			"⡃⢐",
-			"⠍⡐",
-			"⢋⠠",
-			"⡋⢀",
-			"⠍⡁",
-			"⢋⠁",
-			"⡋⠁",
-			"⠍⠉",
-			"⠋⠉",
-			"⠋⠉",
-			"⠉⠙",
-			"⠉⠙",
-			"⠉⠩",
-			"⠈⢙",
-			"⠈⡙",
-			"⠈⠩",
-			"⠀⢙",
-			"⠀⡙",
-			"⠀⠩",
-			"⠀⢘",
-			"⠀⡘",
-			"⠀⠨",
-			"⠀⢐",
-			"⠀⡐",
-			"⠀⠠",
-			"⠀⢀",
-			"⠀⡀"
-		]
-	},
-	dots13: {
-		"interval": 80,
-		"frames": [
-			"⣼",
-			"⣹",
-			"⢻",
-			"⠿",
-			"⡟",
-			"⣏",
-			"⣧",
-			"⣶"
-		]
-	},
-	dots14: {
-		"interval": 80,
-		"frames": [
-			"⠉⠉",
-			"⠈⠙",
-			"⠀⠹",
-			"⠀⢸",
-			"⠀⣰",
-			"⢀⣠",
-			"⣀⣀",
-			"⣄⡀",
-			"⣆⠀",
-			"⡇⠀",
-			"⠏⠀",
-			"⠋⠁"
-		]
-	},
-	dots8Bit: {
-		"interval": 80,
-		"frames": [
-			"⠀",
-			"⠁",
-			"⠂",
-			"⠃",
-			"⠄",
-			"⠅",
-			"⠆",
-			"⠇",
-			"⡀",
-			"⡁",
-			"⡂",
-			"⡃",
-			"⡄",
-			"⡅",
-			"⡆",
-			"⡇",
-			"⠈",
-			"⠉",
-			"⠊",
-			"⠋",
-			"⠌",
-			"⠍",
-			"⠎",
-			"⠏",
-			"⡈",
-			"⡉",
-			"⡊",
-			"⡋",
-			"⡌",
-			"⡍",
-			"⡎",
-			"⡏",
-			"⠐",
-			"⠑",
-			"⠒",
-			"⠓",
-			"⠔",
-			"⠕",
-			"⠖",
-			"⠗",
-			"⡐",
-			"⡑",
-			"⡒",
-			"⡓",
-			"⡔",
-			"⡕",
-			"⡖",
-			"⡗",
-			"⠘",
-			"⠙",
-			"⠚",
-			"⠛",
-			"⠜",
-			"⠝",
-			"⠞",
-			"⠟",
-			"⡘",
-			"⡙",
-			"⡚",
-			"⡛",
-			"⡜",
-			"⡝",
-			"⡞",
-			"⡟",
-			"⠠",
-			"⠡",
-			"⠢",
-			"⠣",
-			"⠤",
-			"⠥",
-			"⠦",
-			"⠧",
-			"⡠",
-			"⡡",
-			"⡢",
-			"⡣",
-			"⡤",
-			"⡥",
-			"⡦",
-			"⡧",
-			"⠨",
-			"⠩",
-			"⠪",
-			"⠫",
-			"⠬",
-			"⠭",
-			"⠮",
-			"⠯",
-			"⡨",
-			"⡩",
-			"⡪",
-			"⡫",
-			"⡬",
-			"⡭",
-			"⡮",
-			"⡯",
-			"⠰",
-			"⠱",
-			"⠲",
-			"⠳",
-			"⠴",
-			"⠵",
-			"⠶",
-			"⠷",
-			"⡰",
-			"⡱",
-			"⡲",
-			"⡳",
-			"⡴",
-			"⡵",
-			"⡶",
-			"⡷",
-			"⠸",
-			"⠹",
-			"⠺",
-			"⠻",
-			"⠼",
-			"⠽",
-			"⠾",
-			"⠿",
-			"⡸",
-			"⡹",
-			"⡺",
-			"⡻",
-			"⡼",
-			"⡽",
-			"⡾",
-			"⡿",
-			"⢀",
-			"⢁",
-			"⢂",
-			"⢃",
-			"⢄",
-			"⢅",
-			"⢆",
-			"⢇",
-			"⣀",
-			"⣁",
-			"⣂",
-			"⣃",
-			"⣄",
-			"⣅",
-			"⣆",
-			"⣇",
-			"⢈",
-			"⢉",
-			"⢊",
-			"⢋",
-			"⢌",
-			"⢍",
-			"⢎",
-			"⢏",
-			"⣈",
-			"⣉",
-			"⣊",
-			"⣋",
-			"⣌",
-			"⣍",
-			"⣎",
-			"⣏",
-			"⢐",
-			"⢑",
-			"⢒",
-			"⢓",
-			"⢔",
-			"⢕",
-			"⢖",
-			"⢗",
-			"⣐",
-			"⣑",
-			"⣒",
-			"⣓",
-			"⣔",
-			"⣕",
-			"⣖",
-			"⣗",
-			"⢘",
-			"⢙",
-			"⢚",
-			"⢛",
-			"⢜",
-			"⢝",
-			"⢞",
-			"⢟",
-			"⣘",
-			"⣙",
-			"⣚",
-			"⣛",
-			"⣜",
-			"⣝",
-			"⣞",
-			"⣟",
-			"⢠",
-			"⢡",
-			"⢢",
-			"⢣",
-			"⢤",
-			"⢥",
-			"⢦",
-			"⢧",
-			"⣠",
-			"⣡",
-			"⣢",
-			"⣣",
-			"⣤",
-			"⣥",
-			"⣦",
-			"⣧",
-			"⢨",
-			"⢩",
-			"⢪",
-			"⢫",
-			"⢬",
-			"⢭",
-			"⢮",
-			"⢯",
-			"⣨",
-			"⣩",
-			"⣪",
-			"⣫",
-			"⣬",
-			"⣭",
-			"⣮",
-			"⣯",
-			"⢰",
-			"⢱",
-			"⢲",
-			"⢳",
-			"⢴",
-			"⢵",
-			"⢶",
-			"⢷",
-			"⣰",
-			"⣱",
-			"⣲",
-			"⣳",
-			"⣴",
-			"⣵",
-			"⣶",
-			"⣷",
-			"⢸",
-			"⢹",
-			"⢺",
-			"⢻",
-			"⢼",
-			"⢽",
-			"⢾",
-			"⢿",
-			"⣸",
-			"⣹",
-			"⣺",
-			"⣻",
-			"⣼",
-			"⣽",
-			"⣾",
-			"⣿"
-		]
-	},
-	dotsCircle: {
-		"interval": 80,
-		"frames": [
-			"⢎ ",
-			"⠎⠁",
-			"⠊⠑",
-			"⠈⠱",
-			" ⡱",
-			"⢀⡰",
-			"⢄⡠",
-			"⢆⡀"
-		]
-	},
-	sand: {
-		"interval": 80,
-		"frames": [
-			"⠁",
-			"⠂",
-			"⠄",
-			"⡀",
-			"⡈",
-			"⡐",
-			"⡠",
-			"⣀",
-			"⣁",
-			"⣂",
-			"⣄",
-			"⣌",
-			"⣔",
-			"⣤",
-			"⣥",
-			"⣦",
-			"⣮",
-			"⣶",
-			"⣷",
-			"⣿",
-			"⡿",
-			"⠿",
-			"⢟",
-			"⠟",
-			"⡛",
-			"⠛",
-			"⠫",
-			"⢋",
-			"⠋",
-			"⠍",
-			"⡉",
-			"⠉",
-			"⠑",
-			"⠡",
-			"⢁"
-		]
-	},
-	line: {
-		"interval": 130,
-		"frames": [
-			"-",
-			"\\",
-			"|",
-			"/"
-		]
-	},
-	line2: {
-		"interval": 100,
-		"frames": [
-			"⠂",
-			"-",
-			"–",
-			"—",
-			"–",
-			"-"
-		]
-	},
-	rollingLine: {
-		"interval": 80,
-		"frames": [
-			"/  ",
-			" - ",
-			" \\ ",
-			"  |",
-			"  |",
-			" \\ ",
-			" - ",
-			"/  "
-		]
-	},
-	pipe: {
-		"interval": 100,
-		"frames": [
-			"┤",
-			"┘",
-			"┴",
-			"└",
-			"├",
-			"┌",
-			"┬",
-			"┐"
-		]
-	},
-	simpleDots: {
-		"interval": 400,
-		"frames": [
-			".  ",
-			".. ",
-			"...",
-			"   "
-		]
-	},
-	simpleDotsScrolling: {
-		"interval": 200,
-		"frames": [
-			".  ",
-			".. ",
-			"...",
-			" ..",
-			"  .",
-			"   "
-		]
-	},
-	star: {
-		"interval": 70,
-		"frames": [
-			"✶",
-			"✸",
-			"✹",
-			"✺",
-			"✹",
-			"✷"
-		]
-	},
-	star2: {
-		"interval": 80,
-		"frames": [
-			"+",
-			"x",
-			"*"
-		]
-	},
-	flip: {
-		"interval": 70,
-		"frames": [
-			"_",
-			"_",
-			"_",
-			"-",
-			"`",
-			"`",
-			"'",
-			"´",
-			"-",
-			"_",
-			"_",
-			"_"
-		]
-	},
-	hamburger: {
-		"interval": 100,
-		"frames": [
-			"☱",
-			"☲",
-			"☴"
-		]
-	},
-	growVertical: {
-		"interval": 120,
-		"frames": [
-			"▁",
-			"▃",
-			"▄",
-			"▅",
-			"▆",
-			"▇",
-			"▆",
-			"▅",
-			"▄",
-			"▃"
-		]
-	},
-	growHorizontal: {
-		"interval": 120,
-		"frames": [
-			"▏",
-			"▎",
-			"▍",
-			"▌",
-			"▋",
-			"▊",
-			"▉",
-			"▊",
-			"▋",
-			"▌",
-			"▍",
-			"▎"
-		]
-	},
-	balloon: {
-		"interval": 140,
-		"frames": [
-			" ",
-			".",
-			"o",
-			"O",
-			"@",
-			"*",
-			" "
-		]
-	},
-	balloon2: {
-		"interval": 120,
-		"frames": [
-			".",
-			"o",
-			"O",
-			"°",
-			"O",
-			"o",
-			"."
-		]
-	},
-	noise: {
-		"interval": 100,
-		"frames": [
-			"▓",
-			"▒",
-			"░"
-		]
-	},
-	bounce: {
-		"interval": 120,
-		"frames": [
-			"⠁",
-			"⠂",
-			"⠄",
-			"⠂"
-		]
-	},
-	boxBounce: {
-		"interval": 120,
-		"frames": [
-			"▖",
-			"▘",
-			"▝",
-			"▗"
-		]
-	},
-	boxBounce2: {
-		"interval": 100,
-		"frames": [
-			"▌",
-			"▀",
-			"▐",
-			"▄"
-		]
-	},
-	triangle: {
-		"interval": 50,
-		"frames": [
-			"◢",
-			"◣",
-			"◤",
-			"◥"
-		]
-	},
-	binary: {
-		"interval": 80,
-		"frames": [
-			"010010",
-			"001100",
-			"100101",
-			"111010",
-			"111101",
-			"010111",
-			"101011",
-			"111000",
-			"110011",
-			"110101"
-		]
-	},
-	arc: {
-		"interval": 100,
-		"frames": [
-			"◜",
-			"◠",
-			"◝",
-			"◞",
-			"◡",
-			"◟"
-		]
-	},
-	circle: {
-		"interval": 120,
-		"frames": [
-			"◡",
-			"⊙",
-			"◠"
-		]
-	},
-	squareCorners: {
-		"interval": 180,
-		"frames": [
-			"◰",
-			"◳",
-			"◲",
-			"◱"
-		]
-	},
-	circleQuarters: {
-		"interval": 120,
-		"frames": [
-			"◴",
-			"◷",
-			"◶",
-			"◵"
-		]
-	},
-	circleHalves: {
-		"interval": 50,
-		"frames": [
-			"◐",
-			"◓",
-			"◑",
-			"◒"
-		]
-	},
-	squish: {
-		"interval": 100,
-		"frames": ["╫", "╪"]
-	},
-	toggle: {
-		"interval": 250,
-		"frames": ["⊶", "⊷"]
-	},
-	toggle2: {
-		"interval": 80,
-		"frames": ["▫", "▪"]
-	},
-	toggle3: {
-		"interval": 120,
-		"frames": ["□", "■"]
-	},
-	toggle4: {
-		"interval": 100,
-		"frames": [
-			"■",
-			"□",
-			"▪",
-			"▫"
-		]
-	},
-	toggle5: {
-		"interval": 100,
-		"frames": ["▮", "▯"]
-	},
-	toggle6: {
-		"interval": 300,
-		"frames": ["ဝ", "၀"]
-	},
-	toggle7: {
-		"interval": 80,
-		"frames": ["⦾", "⦿"]
-	},
-	toggle8: {
-		"interval": 100,
-		"frames": ["◍", "◌"]
-	},
-	toggle9: {
-		"interval": 100,
-		"frames": ["◉", "◎"]
-	},
-	toggle10: {
-		"interval": 100,
-		"frames": [
-			"㊂",
-			"㊀",
-			"㊁"
-		]
-	},
-	toggle11: {
-		"interval": 50,
-		"frames": ["⧇", "⧆"]
-	},
-	toggle12: {
-		"interval": 120,
-		"frames": ["☗", "☖"]
-	},
-	toggle13: {
-		"interval": 80,
-		"frames": [
-			"=",
-			"*",
-			"-"
-		]
-	},
-	arrow: {
-		"interval": 100,
-		"frames": [
-			"←",
-			"↖",
-			"↑",
-			"↗",
-			"→",
-			"↘",
-			"↓",
-			"↙"
-		]
-	},
-	arrow2: {
-		"interval": 80,
-		"frames": [
-			"⬆️ ",
-			"↗️ ",
-			"➡️ ",
-			"↘️ ",
-			"⬇️ ",
-			"↙️ ",
-			"⬅️ ",
-			"↖️ "
-		]
-	},
-	arrow3: {
-		"interval": 120,
-		"frames": [
-			"▹▹▹▹▹",
-			"▸▹▹▹▹",
-			"▹▸▹▹▹",
-			"▹▹▸▹▹",
-			"▹▹▹▸▹",
-			"▹▹▹▹▸"
-		]
-	},
-	bouncingBar: {
-		"interval": 80,
-		"frames": [
-			"[    ]",
-			"[=   ]",
-			"[==  ]",
-			"[=== ]",
-			"[====]",
-			"[ ===]",
-			"[  ==]",
-			"[   =]",
-			"[    ]",
-			"[   =]",
-			"[  ==]",
-			"[ ===]",
-			"[====]",
-			"[=== ]",
-			"[==  ]",
-			"[=   ]"
-		]
-	},
-	bouncingBall: {
-		"interval": 80,
-		"frames": [
-			"( ●    )",
-			"(  ●   )",
-			"(   ●  )",
-			"(    ● )",
-			"(     ●)",
-			"(    ● )",
-			"(   ●  )",
-			"(  ●   )",
-			"( ●    )",
-			"(●     )"
-		]
-	},
-	smiley: {
-		"interval": 200,
-		"frames": ["😄 ", "😝 "]
-	},
-	monkey: {
-		"interval": 300,
-		"frames": [
-			"🙈 ",
-			"🙈 ",
-			"🙉 ",
-			"🙊 "
-		]
-	},
-	hearts: {
-		"interval": 100,
-		"frames": [
-			"💛 ",
-			"💙 ",
-			"💜 ",
-			"💚 ",
-			"💗 "
-		]
-	},
-	clock: {
-		"interval": 100,
-		"frames": [
-			"🕛 ",
-			"🕐 ",
-			"🕑 ",
-			"🕒 ",
-			"🕓 ",
-			"🕔 ",
-			"🕕 ",
-			"🕖 ",
-			"🕗 ",
-			"🕘 ",
-			"🕙 ",
-			"🕚 "
-		]
-	},
-	earth: {
-		"interval": 180,
-		"frames": [
-			"🌍 ",
-			"🌎 ",
-			"🌏 "
-		]
-	},
-	material: {
-		"interval": 17,
-		"frames": [
-			"█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"███▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"████▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"███████▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"████████▁▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"██████████▁▁▁▁▁▁▁▁▁▁",
-			"███████████▁▁▁▁▁▁▁▁▁",
-			"█████████████▁▁▁▁▁▁▁",
-			"██████████████▁▁▁▁▁▁",
-			"██████████████▁▁▁▁▁▁",
-			"▁██████████████▁▁▁▁▁",
-			"▁██████████████▁▁▁▁▁",
-			"▁██████████████▁▁▁▁▁",
-			"▁▁██████████████▁▁▁▁",
-			"▁▁▁██████████████▁▁▁",
-			"▁▁▁▁█████████████▁▁▁",
-			"▁▁▁▁██████████████▁▁",
-			"▁▁▁▁██████████████▁▁",
-			"▁▁▁▁▁██████████████▁",
-			"▁▁▁▁▁██████████████▁",
-			"▁▁▁▁▁██████████████▁",
-			"▁▁▁▁▁▁██████████████",
-			"▁▁▁▁▁▁██████████████",
-			"▁▁▁▁▁▁▁█████████████",
-			"▁▁▁▁▁▁▁█████████████",
-			"▁▁▁▁▁▁▁▁████████████",
-			"▁▁▁▁▁▁▁▁████████████",
-			"▁▁▁▁▁▁▁▁▁███████████",
-			"▁▁▁▁▁▁▁▁▁███████████",
-			"▁▁▁▁▁▁▁▁▁▁██████████",
-			"▁▁▁▁▁▁▁▁▁▁██████████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁████████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁██████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
-			"█▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
-			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
-			"██▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
-			"███▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
-			"████▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
-			"█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"█████▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"██████▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"████████▁▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"█████████▁▁▁▁▁▁▁▁▁▁▁",
-			"███████████▁▁▁▁▁▁▁▁▁",
-			"████████████▁▁▁▁▁▁▁▁",
-			"████████████▁▁▁▁▁▁▁▁",
-			"██████████████▁▁▁▁▁▁",
-			"██████████████▁▁▁▁▁▁",
-			"▁██████████████▁▁▁▁▁",
-			"▁██████████████▁▁▁▁▁",
-			"▁▁▁█████████████▁▁▁▁",
-			"▁▁▁▁▁████████████▁▁▁",
-			"▁▁▁▁▁████████████▁▁▁",
-			"▁▁▁▁▁▁███████████▁▁▁",
-			"▁▁▁▁▁▁▁▁█████████▁▁▁",
-			"▁▁▁▁▁▁▁▁█████████▁▁▁",
-			"▁▁▁▁▁▁▁▁▁█████████▁▁",
-			"▁▁▁▁▁▁▁▁▁█████████▁▁",
-			"▁▁▁▁▁▁▁▁▁▁█████████▁",
-			"▁▁▁▁▁▁▁▁▁▁▁████████▁",
-			"▁▁▁▁▁▁▁▁▁▁▁████████▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁███████▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁███████▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁███████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁████",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁███",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁██",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁█",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
-			"▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁"
-		]
-	},
-	moon: {
-		"interval": 80,
-		"frames": [
-			"🌑 ",
-			"🌒 ",
-			"🌓 ",
-			"🌔 ",
-			"🌕 ",
-			"🌖 ",
-			"🌗 ",
-			"🌘 "
-		]
-	},
-	runner: {
-		"interval": 140,
-		"frames": ["🚶 ", "🏃 "]
-	},
-	pong: {
-		"interval": 80,
-		"frames": [
-			"▐⠂       ▌",
-			"▐⠈       ▌",
-			"▐ ⠂      ▌",
-			"▐ ⠠      ▌",
-			"▐  ⡀     ▌",
-			"▐  ⠠     ▌",
-			"▐   ⠂    ▌",
-			"▐   ⠈    ▌",
-			"▐    ⠂   ▌",
-			"▐    ⠠   ▌",
-			"▐     ⡀  ▌",
-			"▐     ⠠  ▌",
-			"▐      ⠂ ▌",
-			"▐      ⠈ ▌",
-			"▐       ⠂▌",
-			"▐       ⠠▌",
-			"▐       ⡀▌",
-			"▐      ⠠ ▌",
-			"▐      ⠂ ▌",
-			"▐     ⠈  ▌",
-			"▐     ⠂  ▌",
-			"▐    ⠠   ▌",
-			"▐    ⡀   ▌",
-			"▐   ⠠    ▌",
-			"▐   ⠂    ▌",
-			"▐  ⠈     ▌",
-			"▐  ⠂     ▌",
-			"▐ ⠠      ▌",
-			"▐ ⡀      ▌",
-			"▐⠠       ▌"
-		]
-	},
-	shark: {
-		"interval": 120,
-		"frames": [
-			"▐|\\____________▌",
-			"▐_|\\___________▌",
-			"▐__|\\__________▌",
-			"▐___|\\_________▌",
-			"▐____|\\________▌",
-			"▐_____|\\_______▌",
-			"▐______|\\______▌",
-			"▐_______|\\_____▌",
-			"▐________|\\____▌",
-			"▐_________|\\___▌",
-			"▐__________|\\__▌",
-			"▐___________|\\_▌",
-			"▐____________|\\▌",
-			"▐____________/|▌",
-			"▐___________/|_▌",
-			"▐__________/|__▌",
-			"▐_________/|___▌",
-			"▐________/|____▌",
-			"▐_______/|_____▌",
-			"▐______/|______▌",
-			"▐_____/|_______▌",
-			"▐____/|________▌",
-			"▐___/|_________▌",
-			"▐__/|__________▌",
-			"▐_/|___________▌",
-			"▐/|____________▌"
-		]
-	},
-	dqpb: {
-		"interval": 100,
-		"frames": [
-			"d",
-			"q",
-			"p",
-			"b"
-		]
-	},
-	weather: {
-		"interval": 100,
-		"frames": [
-			"☀️ ",
-			"☀️ ",
-			"☀️ ",
-			"🌤 ",
-			"⛅️ ",
-			"🌥 ",
-			"☁️ ",
-			"🌧 ",
-			"🌨 ",
-			"🌧 ",
-			"🌨 ",
-			"🌧 ",
-			"🌨 ",
-			"⛈ ",
-			"🌨 ",
-			"🌧 ",
-			"🌨 ",
-			"☁️ ",
-			"🌥 ",
-			"⛅️ ",
-			"🌤 ",
-			"☀️ ",
-			"☀️ "
-		]
-	},
-	christmas: {
-		"interval": 400,
-		"frames": ["🌲", "🎄"]
-	},
-	grenade: {
-		"interval": 80,
-		"frames": [
-			"،  ",
-			"′  ",
-			" ´ ",
-			" ‾ ",
-			"  ⸌",
-			"  ⸊",
-			"  |",
-			"  ⁎",
-			"  ⁕",
-			" ෴ ",
-			"  ⁓",
-			"   ",
-			"   ",
-			"   "
-		]
-	},
-	point: {
-		"interval": 125,
-		"frames": [
-			"∙∙∙",
-			"●∙∙",
-			"∙●∙",
-			"∙∙●",
-			"∙∙∙"
-		]
-	},
-	layer: {
-		"interval": 150,
-		"frames": [
-			"-",
-			"=",
-			"≡"
-		]
-	},
-	betaWave: {
-		"interval": 80,
-		"frames": [
-			"ρββββββ",
-			"βρβββββ",
-			"ββρββββ",
-			"βββρβββ",
-			"ββββρββ",
-			"βββββρβ",
-			"ββββββρ"
-		]
-	},
-	fingerDance: {
-		"interval": 160,
-		"frames": [
-			"🤘 ",
-			"🤟 ",
-			"🖖 ",
-			"✋ ",
-			"🤚 ",
-			"👆 "
-		]
-	},
-	fistBump: {
-		"interval": 80,
-		"frames": [
-			"🤜　　　　🤛 ",
-			"🤜　　　　🤛 ",
-			"🤜　　　　🤛 ",
-			"　🤜　　🤛　 ",
-			"　　🤜🤛　　 ",
-			"　🤜✨🤛　　 ",
-			"🤜　✨　🤛　 "
-		]
-	},
-	soccerHeader: {
-		"interval": 80,
-		"frames": [
-			" 🧑⚽️       🧑 ",
-			"🧑  ⚽️      🧑 ",
-			"🧑   ⚽️     🧑 ",
-			"🧑    ⚽️    🧑 ",
-			"🧑     ⚽️   🧑 ",
-			"🧑      ⚽️  🧑 ",
-			"🧑       ⚽️🧑  ",
-			"🧑      ⚽️  🧑 ",
-			"🧑     ⚽️   🧑 ",
-			"🧑    ⚽️    🧑 ",
-			"🧑   ⚽️     🧑 ",
-			"🧑  ⚽️      🧑 "
-		]
-	},
-	mindblown: {
-		"interval": 160,
-		"frames": [
-			"😐 ",
-			"😐 ",
-			"😮 ",
-			"😮 ",
-			"😦 ",
-			"😦 ",
-			"😧 ",
-			"😧 ",
-			"🤯 ",
-			"💥 ",
-			"✨ ",
-			"　 ",
-			"　 ",
-			"　 "
-		]
-	},
-	speaker: {
-		"interval": 160,
-		"frames": [
-			"🔈 ",
-			"🔉 ",
-			"🔊 ",
-			"🔉 "
-		]
-	},
-	orangePulse: {
-		"interval": 100,
-		"frames": [
-			"🔸 ",
-			"🔶 ",
-			"🟠 ",
-			"🟠 ",
-			"🔶 "
-		]
-	},
-	bluePulse: {
-		"interval": 100,
-		"frames": [
-			"🔹 ",
-			"🔷 ",
-			"🔵 ",
-			"🔵 ",
-			"🔷 "
-		]
-	},
-	orangeBluePulse: {
-		"interval": 100,
-		"frames": [
-			"🔸 ",
-			"🔶 ",
-			"🟠 ",
-			"🟠 ",
-			"🔶 ",
-			"🔹 ",
-			"🔷 ",
-			"🔵 ",
-			"🔵 ",
-			"🔷 "
-		]
-	},
-	timeTravel: {
-		"interval": 100,
-		"frames": [
-			"🕛 ",
-			"🕚 ",
-			"🕙 ",
-			"🕘 ",
-			"🕗 ",
-			"🕖 ",
-			"🕕 ",
-			"🕔 ",
-			"🕓 ",
-			"🕒 ",
-			"🕑 ",
-			"🕐 "
-		]
-	},
-	aesthetic: {
-		"interval": 80,
-		"frames": [
-			"▰▱▱▱▱▱▱",
-			"▰▰▱▱▱▱▱",
-			"▰▰▰▱▱▱▱",
-			"▰▰▰▰▱▱▱",
-			"▰▰▰▰▰▱▱",
-			"▰▰▰▰▰▰▱",
-			"▰▰▰▰▰▰▰",
-			"▰▱▱▱▱▱▱"
-		]
-	},
-	dwarfFortress: {
-		"interval": 80,
-		"frames": [
-			" ██████£££  ",
-			"☺██████£££  ",
-			"☺██████£££  ",
-			"☺▓█████£££  ",
-			"☺▓█████£££  ",
-			"☺▒█████£££  ",
-			"☺▒█████£££  ",
-			"☺░█████£££  ",
-			"☺░█████£££  ",
-			"☺ █████£££  ",
-			" ☺█████£££  ",
-			" ☺█████£££  ",
-			" ☺▓████£££  ",
-			" ☺▓████£££  ",
-			" ☺▒████£££  ",
-			" ☺▒████£££  ",
-			" ☺░████£££  ",
-			" ☺░████£££  ",
-			" ☺ ████£££  ",
-			"  ☺████£££  ",
-			"  ☺████£££  ",
-			"  ☺▓███£££  ",
-			"  ☺▓███£££  ",
-			"  ☺▒███£££  ",
-			"  ☺▒███£££  ",
-			"  ☺░███£££  ",
-			"  ☺░███£££  ",
-			"  ☺ ███£££  ",
-			"   ☺███£££  ",
-			"   ☺███£££  ",
-			"   ☺▓██£££  ",
-			"   ☺▓██£££  ",
-			"   ☺▒██£££  ",
-			"   ☺▒██£££  ",
-			"   ☺░██£££  ",
-			"   ☺░██£££  ",
-			"   ☺ ██£££  ",
-			"    ☺██£££  ",
-			"    ☺██£££  ",
-			"    ☺▓█£££  ",
-			"    ☺▓█£££  ",
-			"    ☺▒█£££  ",
-			"    ☺▒█£££  ",
-			"    ☺░█£££  ",
-			"    ☺░█£££  ",
-			"    ☺ █£££  ",
-			"     ☺█£££  ",
-			"     ☺█£££  ",
-			"     ☺▓£££  ",
-			"     ☺▓£££  ",
-			"     ☺▒£££  ",
-			"     ☺▒£££  ",
-			"     ☺░£££  ",
-			"     ☺░£££  ",
-			"     ☺ £££  ",
-			"      ☺£££  ",
-			"      ☺£££  ",
-			"      ☺▓££  ",
-			"      ☺▓££  ",
-			"      ☺▒££  ",
-			"      ☺▒££  ",
-			"      ☺░££  ",
-			"      ☺░££  ",
-			"      ☺ ££  ",
-			"       ☺££  ",
-			"       ☺££  ",
-			"       ☺▓£  ",
-			"       ☺▓£  ",
-			"       ☺▒£  ",
-			"       ☺▒£  ",
-			"       ☺░£  ",
-			"       ☺░£  ",
-			"       ☺ £  ",
-			"        ☺£  ",
-			"        ☺£  ",
-			"        ☺▓  ",
-			"        ☺▓  ",
-			"        ☺▒  ",
-			"        ☺▒  ",
-			"        ☺░  ",
-			"        ☺░  ",
-			"        ☺   ",
-			"        ☺  &",
-			"        ☺ ☼&",
-			"       ☺ ☼ &",
-			"       ☺☼  &",
-			"      ☺☼  & ",
-			"      ‼   & ",
-			"     ☺   &  ",
-			"    ‼    &  ",
-			"   ☺    &   ",
-			"  ‼     &   ",
-			" ☺     &    ",
-			"‼      &    ",
-			"      &     ",
-			"      &     ",
-			"     &   ░  ",
-			"     &   ▒  ",
-			"    &    ▓  ",
-			"    &    £  ",
-			"   &    ░£  ",
-			"   &    ▒£  ",
-			"  &     ▓£  ",
-			"  &     ££  ",
-			" &     ░££  ",
-			" &     ▒££  ",
-			"&      ▓££  ",
-			"&      £££  ",
-			"      ░£££  ",
-			"      ▒£££  ",
-			"      ▓£££  ",
-			"      █£££  ",
-			"     ░█£££  ",
-			"     ▒█£££  ",
-			"     ▓█£££  ",
-			"     ██£££  ",
-			"    ░██£££  ",
-			"    ▒██£££  ",
-			"    ▓██£££  ",
-			"    ███£££  ",
-			"   ░███£££  ",
-			"   ▒███£££  ",
-			"   ▓███£££  ",
-			"   ████£££  ",
-			"  ░████£££  ",
-			"  ▒████£££  ",
-			"  ▓████£££  ",
-			"  █████£££  ",
-			" ░█████£££  ",
-			" ▒█████£££  ",
-			" ▓█████£££  ",
-			" ██████£££  ",
-			" ██████£££  "
-		]
-	},
-	fish: {
-		"interval": 80,
-		"frames": [
-			"~~~~~~~~~~~~~~~~~~~~",
-			"> ~~~~~~~~~~~~~~~~~~",
-			"º> ~~~~~~~~~~~~~~~~~",
-			"(º> ~~~~~~~~~~~~~~~~",
-			"((º> ~~~~~~~~~~~~~~~",
-			"<((º> ~~~~~~~~~~~~~~",
-			"><((º> ~~~~~~~~~~~~~",
-			" ><((º> ~~~~~~~~~~~~",
-			"~ ><((º> ~~~~~~~~~~~",
-			"~~ <>((º> ~~~~~~~~~~",
-			"~~~ ><((º> ~~~~~~~~~",
-			"~~~~ <>((º> ~~~~~~~~",
-			"~~~~~ ><((º> ~~~~~~~",
-			"~~~~~~ <>((º> ~~~~~~",
-			"~~~~~~~ ><((º> ~~~~~",
-			"~~~~~~~~ <>((º> ~~~~",
-			"~~~~~~~~~ ><((º> ~~~",
-			"~~~~~~~~~~ <>((º> ~~",
-			"~~~~~~~~~~~ ><((º> ~",
-			"~~~~~~~~~~~~ <>((º> ",
-			"~~~~~~~~~~~~~ ><((º>",
-			"~~~~~~~~~~~~~~ <>((º",
-			"~~~~~~~~~~~~~~~ ><((",
-			"~~~~~~~~~~~~~~~~ <>(",
-			"~~~~~~~~~~~~~~~~~ ><",
-			"~~~~~~~~~~~~~~~~~~ <",
-			"~~~~~~~~~~~~~~~~~~~~"
-		]
-	}
-};
-// node_modules/.pnpm/cli-spinners@3.4.0/node_modules/cli-spinners/index.js
-var cli_spinners_default = spinners_default;
-Object.keys(spinners_default);
-// node_modules/.pnpm/yoctocolors@2.2.0/node_modules/yoctocolors/base.js
-const hasColors = tty?.WriteStream?.prototype?.hasColors?.() ?? false;
-const format = (open, close) => {
-	if (!hasColors) return (input) => input;
-	const openCode = `\u001B[${open}m`;
-	const closeCode = `\u001B[${close}m`;
-	return (input) => {
-		const string = input + "";
-		let index = string.indexOf(closeCode);
-		if (index === -1) return openCode + string + closeCode;
-		let result = openCode;
-		let lastIndex = 0;
-		const replaceCode = (close === 22 ? closeCode : "") + openCode;
-		while (index !== -1) {
-			result += string.slice(lastIndex, index) + replaceCode;
-			lastIndex = index + closeCode.length;
-			index = string.indexOf(closeCode, lastIndex);
-		}
-		result += string.slice(lastIndex) + closeCode;
-		return result;
-	};
-};
-format(0, 0);
-format(1, 22);
-format(2, 22);
-format(3, 23);
-format(4, 24);
-format("4:2", 24);
-format("4:3", 24);
-format("4:4", 24);
-format("4:5", 24);
-format(53, 55);
-format(7, 27);
-format(8, 28);
-format(9, 29);
-format(30, 39);
-const red = format(31, 39);
-const green = format(32, 39);
-const yellow = format(33, 39);
-const blue = format(34, 39);
-format(35, 39);
-format(36, 39);
-format(37, 39);
-format(90, 39);
-format(40, 49);
-format(41, 49);
-format(42, 49);
-format(43, 49);
-format(44, 49);
-format(45, 49);
-format(46, 49);
-format(47, 49);
-format(100, 49);
-format(91, 39);
-format(92, 39);
-format(93, 39);
-format(94, 39);
-format(95, 39);
-format(96, 39);
-format(97, 39);
-format(101, 49);
-format(102, 49);
-format(103, 49);
-format(104, 49);
-format(105, 49);
-format(106, 49);
-format(107, 49);
-format("58;5;0", 59);
-format("58;5;1", 59);
-format("58;5;2", 59);
-format("58;5;3", 59);
-format("58;5;4", 59);
-format("58;5;5", 59);
-format("58;5;6", 59);
-format("58;5;7", 59);
-format("58;5;8", 59);
-format("58;5;9", 59);
-format("58;5;10", 59);
-format("58;5;11", 59);
-format("58;5;12", 59);
-format("58;5;13", 59);
-format("58;5;14", 59);
-format("58;5;15", 59);
-// node_modules/.pnpm/is-unicode-supported@2.1.0/node_modules/is-unicode-supported/index.js
-function isUnicodeSupported() {
-	const { env } = process$2;
-	const { TERM, TERM_PROGRAM } = env;
-	if (process$2.platform !== "win32") return TERM !== "linux";
-	return Boolean(env.WT_SESSION) || Boolean(env.TERMINUS_SUBLIME) || env.ConEmuTask === "{cmd::Cmder}" || TERM_PROGRAM === "Terminus-Sublime" || TERM_PROGRAM === "vscode" || TERM === "xterm-256color" || TERM === "alacritty" || TERM === "rxvt-unicode" || TERM === "rxvt-unicode-256color" || env.TERMINAL_EMULATOR === "JetBrains-JediTerm";
+function ok(message) {
+	ora().succeed(message);
 }
-// node_modules/.pnpm/log-symbols@7.0.1/node_modules/log-symbols/symbols.js
-const _isUnicodeSupported = isUnicodeSupported();
-const info = blue(_isUnicodeSupported ? "ℹ" : "i");
-const success = green(_isUnicodeSupported ? "✔" : "√");
-const warning = yellow(_isUnicodeSupported ? "⚠" : "‼");
-const error = red(_isUnicodeSupported ? "✖" : "×");
-// node_modules/.pnpm/ansi-regex@6.6.0/node_modules/ansi-regex/index.js
-const ST = String.raw`(?:\u001B\u005C|\u009C)`;
-const stringControls = String.raw`\u0018\u001A\u001B\u0080-\u009F`;
-const osc = String.raw`(?:\u001B\]|\u009D)[^\u0007${stringControls}]*(?:\u0007|${ST})`;
-const controlString = String.raw`(?:\u001B[PX^_k]|[\u0090\u0098\u009E\u009F])[^${stringControls}]*${ST}`;
-const pattern = `${String.raw`\u001B\](?:P[\dA-Fa-f]{7}|R)(?:\u0007|${ST})?`}|${osc}|${controlString}|${String.raw`(?:\u001B\[|\u009B)[\u0030-\u003F]*[\u0020-\u002F]*[\u0040-\u007E]`}|${String.raw`\u001B(?:[\u0020-\u002F]+[\u0030-\u007E]|[\dA-PR-TZcf-oq-uy=><~|}])`}`;
-function ansiRegex({ onlyFirst = false } = {}) {
-	return new RegExp(pattern, onlyFirst ? void 0 : "g");
+function info(message) {
+	console.log(`  ${message}`);
 }
-// node_modules/.pnpm/strip-ansi@7.2.0/node_modules/strip-ansi/index.js
-const regex = ansiRegex();
-function stripAnsi(string) {
-	if (typeof string !== "string") throw new TypeError(`Expected a \`string\`, got \`${typeof string}\``);
-	if (!string.includes("\x1B") && !string.includes("")) return string;
-	return string.replace(regex, "");
+function cancel(message = "Cancelled.") {
+	throw new FlowStop(message, 0);
 }
-const ambiguousRanges = [
-	161,
-	161,
-	164,
-	164,
-	167,
-	168,
-	170,
-	170,
-	173,
-	174,
-	176,
-	180,
-	182,
-	186,
-	188,
-	191,
-	198,
-	198,
-	208,
-	208,
-	215,
-	216,
-	222,
-	225,
-	230,
-	230,
-	232,
-	234,
-	236,
-	237,
-	240,
-	240,
-	242,
-	243,
-	247,
-	250,
-	252,
-	252,
-	254,
-	254,
-	257,
-	257,
-	273,
-	273,
-	275,
-	275,
-	283,
-	283,
-	294,
-	295,
-	299,
-	299,
-	305,
-	307,
-	312,
-	312,
-	319,
-	322,
-	324,
-	324,
-	328,
-	331,
-	333,
-	333,
-	338,
-	339,
-	358,
-	359,
-	363,
-	363,
-	462,
-	462,
-	464,
-	464,
-	466,
-	466,
-	468,
-	468,
-	470,
-	470,
-	472,
-	472,
-	474,
-	474,
-	476,
-	476,
-	593,
-	593,
-	609,
-	609,
-	708,
-	708,
-	711,
-	711,
-	713,
-	715,
-	717,
-	717,
-	720,
-	720,
-	728,
-	731,
-	733,
-	733,
-	735,
-	735,
-	768,
-	879,
-	913,
-	929,
-	931,
-	937,
-	945,
-	961,
-	963,
-	969,
-	1025,
-	1025,
-	1040,
-	1103,
-	1105,
-	1105,
-	8208,
-	8208,
-	8211,
-	8214,
-	8216,
-	8217,
-	8220,
-	8221,
-	8224,
-	8226,
-	8228,
-	8231,
-	8240,
-	8240,
-	8242,
-	8243,
-	8245,
-	8245,
-	8251,
-	8251,
-	8254,
-	8254,
-	8308,
-	8308,
-	8319,
-	8319,
-	8321,
-	8324,
-	8364,
-	8364,
-	8451,
-	8451,
-	8453,
-	8453,
-	8457,
-	8457,
-	8467,
-	8467,
-	8470,
-	8470,
-	8481,
-	8482,
-	8486,
-	8486,
-	8491,
-	8491,
-	8531,
-	8532,
-	8539,
-	8542,
-	8544,
-	8555,
-	8560,
-	8569,
-	8585,
-	8585,
-	8592,
-	8601,
-	8632,
-	8633,
-	8658,
-	8658,
-	8660,
-	8660,
-	8679,
-	8679,
-	8704,
-	8704,
-	8706,
-	8707,
-	8711,
-	8712,
-	8715,
-	8715,
-	8719,
-	8719,
-	8721,
-	8721,
-	8725,
-	8725,
-	8730,
-	8730,
-	8733,
-	8736,
-	8739,
-	8739,
-	8741,
-	8741,
-	8743,
-	8748,
-	8750,
-	8750,
-	8756,
-	8759,
-	8764,
-	8765,
-	8776,
-	8776,
-	8780,
-	8780,
-	8786,
-	8786,
-	8800,
-	8801,
-	8804,
-	8807,
-	8810,
-	8811,
-	8814,
-	8815,
-	8834,
-	8835,
-	8838,
-	8839,
-	8853,
-	8853,
-	8857,
-	8857,
-	8869,
-	8869,
-	8895,
-	8895,
-	8978,
-	8978,
-	9312,
-	9449,
-	9451,
-	9547,
-	9552,
-	9587,
-	9600,
-	9615,
-	9618,
-	9621,
-	9632,
-	9633,
-	9635,
-	9641,
-	9650,
-	9651,
-	9654,
-	9655,
-	9660,
-	9661,
-	9664,
-	9665,
-	9670,
-	9672,
-	9675,
-	9675,
-	9678,
-	9681,
-	9698,
-	9701,
-	9711,
-	9711,
-	9733,
-	9734,
-	9737,
-	9737,
-	9742,
-	9743,
-	9756,
-	9756,
-	9758,
-	9758,
-	9792,
-	9792,
-	9794,
-	9794,
-	9824,
-	9825,
-	9827,
-	9829,
-	9831,
-	9834,
-	9836,
-	9837,
-	9839,
-	9839,
-	9886,
-	9887,
-	9919,
-	9919,
-	9926,
-	9933,
-	9935,
-	9939,
-	9941,
-	9953,
-	9955,
-	9955,
-	9960,
-	9961,
-	9963,
-	9969,
-	9972,
-	9972,
-	9974,
-	9977,
-	9979,
-	9980,
-	9982,
-	9983,
-	10045,
-	10045,
-	10102,
-	10111,
-	11094,
-	11097,
-	12872,
-	12879,
-	57344,
-	63743,
-	65024,
-	65039,
-	65533,
-	65533,
-	127232,
-	127242,
-	127248,
-	127277,
-	127280,
-	127337,
-	127344,
-	127373,
-	127375,
-	127376,
-	127387,
-	127404,
-	917760,
-	917999,
-	983040,
-	0xffffd,
-	1048576,
-	1114109
+function halt(message, exitCode = 1) {
+	throw new FlowStop(message, exitCode);
+}
+async function confirm(message, defaultValue = false) {
+	return (await inquirer.prompt([{
+		type: "confirm",
+		name: "value",
+		message,
+		default: defaultValue
+	}])).value;
+}
+async function promptInput(message, defaultValue) {
+	return (await inquirer.prompt([{
+		type: "input",
+		name: "value",
+		message,
+		...defaultValue !== void 0 ? { default: defaultValue } : {}
+	}])).value.trim();
+}
+async function typeToContinue(expected, lead) {
+	if (lead) console.log(lead);
+	return await promptInput(`Type ${expected} to continue (anything else cancels):`) === expected;
+}
+async function selectOne(message, choices, defaultValue) {
+	return (await inquirer.prompt([{
+		type: "select",
+		name: "value",
+		message,
+		choices: choices.map((choice) => ({
+			name: choice.name,
+			value: choice.value
+		})),
+		...defaultValue !== void 0 ? { default: defaultValue } : {}
+	}])).value;
+}
+// src/review.ts
+const RISKY_SQL = [
+	/\bDROP\s+(TABLE|COLUMN|TYPE|INDEX|CONSTRAINT|SCHEMA)\b/i,
+	/\bALTER\s+COLUMN\s+"?[\w]+"?\s+(SET\s+DATA\s+)?TYPE\b/i,
+	/\bSET\s+NOT\s+NULL\b/i,
+	/\bRENAME\b/i,
+	/\bTRUNCATE\b/i,
+	/\bDELETE\s+FROM\b/i
 ];
-const fullwidthRanges = [
-	12288,
-	12288,
-	65281,
-	65376,
-	65504,
-	65510
-];
-const wideRanges = [
-	4352,
-	4447,
-	8986,
-	8987,
-	9001,
-	9002,
-	9193,
-	9196,
-	9200,
-	9200,
-	9203,
-	9203,
-	9725,
-	9726,
-	9748,
-	9749,
-	9776,
-	9783,
-	9800,
-	9811,
-	9855,
-	9855,
-	9866,
-	9871,
-	9875,
-	9875,
-	9889,
-	9889,
-	9898,
-	9899,
-	9917,
-	9918,
-	9924,
-	9925,
-	9934,
-	9934,
-	9940,
-	9940,
-	9962,
-	9962,
-	9970,
-	9971,
-	9973,
-	9973,
-	9978,
-	9978,
-	9981,
-	9981,
-	9989,
-	9989,
-	9994,
-	9995,
-	10024,
-	10024,
-	10060,
-	10060,
-	10062,
-	10062,
-	10067,
-	10069,
-	10071,
-	10071,
-	10133,
-	10135,
-	10160,
-	10160,
-	10175,
-	10175,
-	11035,
-	11036,
-	11088,
-	11088,
-	11093,
-	11093,
-	11904,
-	11929,
-	11931,
-	12019,
-	12032,
-	12245,
-	12272,
-	12287,
-	12289,
-	12350,
-	12353,
-	12438,
-	12441,
-	12543,
-	12549,
-	12591,
-	12593,
-	12686,
-	12688,
-	12773,
-	12783,
-	12830,
-	12832,
-	12871,
-	12880,
-	42124,
-	42128,
-	42182,
-	43360,
-	43388,
-	44032,
-	55203,
-	63744,
-	64255,
-	65040,
-	65049,
-	65072,
-	65106,
-	65108,
-	65126,
-	65128,
-	65131,
-	94176,
-	94180,
-	94192,
-	94198,
-	94208,
-	101594,
-	101631,
-	101664,
-	101760,
-	101874,
-	101888,
-	102801,
-	102816,
-	102866,
-	110576,
-	110579,
-	110581,
-	110587,
-	110589,
-	110590,
-	110592,
-	110888,
-	110898,
-	110898,
-	110928,
-	110930,
-	110933,
-	110933,
-	110948,
-	110952,
-	110960,
-	111355,
-	119552,
-	119638,
-	119648,
-	119670,
-	126980,
-	126980,
-	127183,
-	127183,
-	127374,
-	127374,
-	127377,
-	127386,
-	127406,
-	127406,
-	127488,
-	127490,
-	127504,
-	127547,
-	127552,
-	127560,
-	127568,
-	127569,
-	127584,
-	127589,
-	127744,
-	127776,
-	127789,
-	127797,
-	127799,
-	127868,
-	127870,
-	127891,
-	127904,
-	127946,
-	127951,
-	127955,
-	127968,
-	127984,
-	127988,
-	127988,
-	127992,
-	128062,
-	128064,
-	128064,
-	128066,
-	128252,
-	128255,
-	128317,
-	128331,
-	128334,
-	128336,
-	128359,
-	128378,
-	128378,
-	128405,
-	128406,
-	128420,
-	128420,
-	128507,
-	128591,
-	128640,
-	128709,
-	128716,
-	128716,
-	128720,
-	128722,
-	128725,
-	128729,
-	128732,
-	128735,
-	128747,
-	128748,
-	128756,
-	128764,
-	128986,
-	128986,
-	128992,
-	129003,
-	129008,
-	129008,
-	129292,
-	129338,
-	129340,
-	129349,
-	129351,
-	129535,
-	129648,
-	129660,
-	129664,
-	129734,
-	129736,
-	129736,
-	129740,
-	129757,
-	129759,
-	129771,
-	129775,
-	129786,
-	131072,
-	196605,
-	196608,
-	262141
-];
-// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/utilities.js
-/**
-Binary search on a sorted flat array of [start, end] pairs.
-
-@param {number[]} ranges - Flat array of inclusive [start, end] range pairs, e.g. [0, 5, 10, 20].
-@param {number} codePoint - The value to search for.
-@returns {boolean} Whether the value falls within any of the ranges.
-*/
-const isInRange = (ranges, codePoint) => {
-	let low = 0;
-	let high = Math.floor(ranges.length / 2) - 1;
-	while (low <= high) {
-		const mid = Math.floor((low + high) / 2);
-		const i = mid * 2;
-		if (codePoint < ranges[i]) high = mid - 1;
-		else if (codePoint > ranges[i + 1]) low = mid + 1;
-		else return true;
+const MAX_REVIEW_BYTES = 1e6;
+const MAX_PRINTED_LINES = 400;
+async function reviewSqlFile(absolutePath, relativePath) {
+	console.log(`\nReview ${relativePath}`);
+	info("This review matches line patterns. It does not parse SQL, and it does not read the down function.");
+	const size = await fileSize(absolutePath);
+	if (size === null) {
+		warn(`Could not read ${relativePath}.`);
+		if (!await typeToContinue(PHRASES.reviewed)) cancel(leftInPlace(relativePath));
+		return;
 	}
-	return false;
-};
-// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/lookup.js
-const commonCjkCodePoint = 19968;
-const [wideFastPathStart, wideFastPathEnd] = /* #__PURE__ */ findWideFastPathRange(wideRanges);
-function findWideFastPathRange(ranges) {
-	let fastPathStart = ranges[0];
-	let fastPathEnd = ranges[1];
-	for (let index = 0; index < ranges.length; index += 2) {
-		const start = ranges[index];
-		const end = ranges[index + 1];
-		if (commonCjkCodePoint >= start && commonCjkCodePoint <= end) return [start, end];
-		if (end - start > fastPathEnd - fastPathStart) {
-			fastPathStart = start;
-			fastPathEnd = end;
-		}
+	if (size > MAX_REVIEW_BYTES) {
+		warn(`${relativePath} is too large to print here.`);
+		if (!await typeToContinue(PHRASES.reviewed)) cancel(leftInPlace(relativePath));
+		return;
 	}
-	return [fastPathStart, fastPathEnd];
+	const source = stripAnsi(await readFile(absolutePath, "utf8"));
+	const body = (/export async function up[\s\S]*?(?=export async function down)/.exec(source)?.[0] ?? source).split("\n");
+	const risky = body.filter((line) => RISKY_SQL.some((pattern) => pattern.test(line)));
+	console.log();
+	const printed = body.slice(0, MAX_PRINTED_LINES);
+	for (const line of printed) {
+		const flagged = RISKY_SQL.some((pattern) => pattern.test(line));
+		console.log(flagged ? chalkLine(line, true) : chalkLine(line, false));
+	}
+	if (body.length > printed.length) info(`Showing ${printed.length} of ${body.length} lines.`);
+	if (risky.length > 0) {
+		warn(`${risky.length} statement(s) could lose data or break the currently deployed code (highlighted above).`);
+		if (body.some((line) => line.includes("__new_"))) info("SQLite changes columns by rebuilding the table (CREATE __new_x, INSERT ... SELECT, DROP x, RENAME). Check that the INSERT copies every column you need to keep.");
+		if (!await typeToContinue(PHRASES.reviewed)) cancel(leftInPlace(relativePath));
+		return;
+	}
+	if (!await confirm("Does this SQL look right?", false)) cancel(leftInPlace(relativePath));
 }
-const isAmbiguous = (codePoint) => {
-	if (codePoint < 161 || codePoint > 1114109) return false;
-	return isInRange(ambiguousRanges, codePoint);
-};
-const isFullwidth = (codePoint) => {
-	if (codePoint < 12288 || codePoint > 65510) return false;
-	return isInRange(fullwidthRanges, codePoint);
-};
-const isWide = (codePoint) => {
-	if (codePoint >= wideFastPathStart && codePoint <= wideFastPathEnd) return true;
-	if (codePoint < 4352 || codePoint > 262141) return false;
-	return isInRange(wideRanges, codePoint);
-};
-// node_modules/.pnpm/get-east-asian-width@1.7.0/node_modules/get-east-asian-width/index.js
-function validate(codePoint) {
-	if (!Number.isSafeInteger(codePoint)) throw new TypeError(`Expected a code point, got \`${typeof codePoint}\`.`);
+function leftInPlace(relativePath) {
+	return `Left ${relativePath} in place, uncommitted, for you to inspect or delete.`;
 }
-function eastAsianWidth(codePoint, { ambiguousAsWide = false } = {}) {
-	validate(codePoint);
-	if (isFullwidth(codePoint) || isWide(codePoint) || ambiguousAsWide && isAmbiguous(codePoint)) return 2;
-	return 1;
+function chalkLine(line, risky) {
+	const text = `  ${line.length > 500 ? `${line.slice(0, 500)}...` : line}`;
+	return risky ? `\x1b[31m${text}\x1b[0m` : `\x1b[2m${text}\x1b[0m`;
 }
-// node_modules/.pnpm/string-width@8.3.0/node_modules/string-width/index.js
-/**
-Logic:
-- Segment graphemes to match how terminals render clusters.
-- Width rules:
-1. Skip non-printing clusters (Default_Ignorable, Control, pure nonspacing/enclosing Mark, lone Surrogates). Tabs are ignored by design.
-2. RGI emoji clusters (\p{RGI_Emoji}) are double-width.
-3. Minimally-qualified/unqualified emoji clusters (ZWJ sequences with 2+ Extended_Pictographic, or keycap sequences) are double-width.
-4. Hangul jamo collapse each standard modern Hangul L+V or L+V+T syllable piece to width 2.
-Unmatched repeated leading/vowel/trailing jamo stay additive because that matches how the terminals we target render them.
-5. Otherwise use East Asian Width of the cluster's first visible code point, and add widths for trailing spacing marks and Halfwidth/Fullwidth Forms within the same cluster (e.g., dakuten/handakuten/prolonged sound mark).
-*/
-const segmenter$1 = new Intl.Segmenter();
-const visibleCharacterRegex = /[^\p{Default_Ignorable_Code_Point}\p{Control}\p{Format}\p{Nonspacing_Mark}\p{Enclosing_Mark}\p{Surrogate}]/v;
-const spacingMarkRegex = /\p{Spacing_Mark}/v;
-const rgiEmojiRegex = /^\p{RGI_Emoji}$/v;
-const unqualifiedKeycapRegex = /^[\d#*]\u20E3$/;
-const extendedPictographicRegex = /\p{Extended_Pictographic}/gu;
-function isDoubleWidthNonRgiEmojiSequence(segment) {
-	if (segment.length > 50) return false;
-	if (unqualifiedKeycapRegex.test(segment)) return true;
-	if (segment.includes("‍")) {
-		const pictographics = segment.match(extendedPictographicRegex);
-		return pictographics !== null && pictographics.length >= 2;
-	}
-	return false;
-}
-function baseVisible(segment) {
-	const index = segment.search(visibleCharacterRegex);
-	return index === -1 ? void 0 : segment.slice(index);
-}
-function isHangulLeadingJamo(codePoint) {
-	return codePoint >= 4352 && codePoint <= 4447 || codePoint >= 43360 && codePoint <= 43388;
-}
-function isHangulVowelJamo(codePoint) {
-	return codePoint >= 4448 && codePoint <= 4519 || codePoint >= 55216 && codePoint <= 55238;
-}
-function isHangulTrailingJamo(codePoint) {
-	return codePoint >= 4520 && codePoint <= 4607 || codePoint >= 55243 && codePoint <= 55291;
-}
-function isHangulJamo(codePoint) {
-	return isHangulLeadingJamo(codePoint) || isHangulVowelJamo(codePoint) || isHangulTrailingJamo(codePoint);
-}
-function hangulClusterWidth(visibleSegment, eastAsianWidthOptions) {
-	const codePoints = [];
-	for (const character of visibleSegment) {
-		if (!visibleCharacterRegex.test(character)) continue;
-		codePoints.push(character.codePointAt(0));
-	}
-	if (codePoints.length === 0) return;
-	let width = 0;
-	for (let index = 0; index < codePoints.length; index++) {
-		const codePoint = codePoints[index];
-		if (!isHangulJamo(codePoint)) {
-			if (width === 0) return;
-			for (let remaining = index; remaining < codePoints.length; remaining++) width += eastAsianWidth(codePoints[remaining], eastAsianWidthOptions);
-			return width;
-		}
-		if (isHangulLeadingJamo(codePoint) && isHangulVowelJamo(codePoints[index + 1])) {
-			width += 2;
-			index += isHangulTrailingJamo(codePoints[index + 2]) ? 2 : 1;
-			continue;
-		}
-		width += eastAsianWidth(codePoint, eastAsianWidthOptions);
-	}
-	return width;
-}
-function trailingWidth(visibleSegment, eastAsianWidthOptions) {
-	let extra = 0;
-	let first = true;
-	for (const character of visibleSegment) {
-		if (first) {
-			first = false;
-			continue;
-		}
-		if (spacingMarkRegex.test(character) || character >= "＀" && character <= "￯") extra += eastAsianWidth(character.codePointAt(0), eastAsianWidthOptions);
-	}
-	return extra;
-}
-function stringWidth(input, options = {}) {
-	if (typeof input !== "string" || input.length === 0) return 0;
-	const { ambiguousIsNarrow = true, countAnsiEscapeCodes = false } = options;
-	let string = input;
-	if (!countAnsiEscapeCodes && (string.includes("\x1B") || string.includes(""))) string = stripAnsi(string);
-	if (string.length === 0) return 0;
-	if (/^[\u0020-\u007E]*$/.test(string)) return string.length;
-	let width = 0;
-	const eastAsianWidthOptions = { ambiguousAsWide: !ambiguousIsNarrow };
-	for (const { segment } of segmenter$1.segment(string)) {
-		const visibleSegment = baseVisible(segment);
-		if (visibleSegment === void 0) continue;
-		if (rgiEmojiRegex.test(segment) || isDoubleWidthNonRgiEmojiSequence(segment)) {
-			width += 2;
-			continue;
-		}
-		const hangulWidth = hangulClusterWidth(visibleSegment, eastAsianWidthOptions);
-		if (hangulWidth !== void 0) {
-			width += hangulWidth;
-			continue;
-		}
-		const codePoint = visibleSegment.codePointAt(0);
-		width += eastAsianWidth(codePoint, eastAsianWidthOptions);
-		width += trailingWidth(visibleSegment, eastAsianWidthOptions);
-	}
-	return width;
-}
-// node_modules/.pnpm/is-interactive@2.0.0/node_modules/is-interactive/index.js
-function isInteractive({ stream = process.stdout } = {}) {
-	return Boolean(stream && stream.isTTY && process.env.TERM !== "dumb" && !("CI" in process.env));
-}
-// node_modules/.pnpm/stdin-discarder@0.3.2/node_modules/stdin-discarder/index.js
-const ASCII_ETX_CODE = 3;
-var StdinDiscarder = class {
-	#activeCount = 0;
-	#stdin;
-	#stdinWasPaused = false;
-	#stdinWasRaw = false;
-	#handleInputBound = (chunk) => {
-		if (!chunk?.length) return;
-		if ((typeof chunk === "string" ? chunk.codePointAt(0) : chunk[0]) === ASCII_ETX_CODE) process$2.kill(process$2.pid, "SIGINT");
-	};
-	start() {
-		this.#activeCount++;
-		if (this.#activeCount === 1) this.#realStart();
-	}
-	stop() {
-		if (this.#activeCount === 0) return;
-		if (--this.#activeCount === 0) this.#realStop();
-	}
-	#realStart() {
-		const { stdin } = process$2;
-		if (process$2.platform === "win32" || !stdin?.isTTY || typeof stdin.setRawMode !== "function") {
-			this.#stdin = void 0;
-			return;
-		}
-		this.#stdin = stdin;
-		this.#stdinWasPaused = stdin.isPaused();
-		this.#stdinWasRaw = Boolean(stdin.isRaw);
-		stdin.setRawMode(true);
-		stdin.prependListener("data", this.#handleInputBound);
-		if (this.#stdinWasPaused) stdin.resume();
-	}
-	#realStop() {
-		if (!this.#stdin) return;
-		const stdin = this.#stdin;
-		stdin.off("data", this.#handleInputBound);
-		if (stdin.isTTY) stdin.setRawMode?.(this.#stdinWasRaw);
-		if (this.#stdinWasPaused) stdin.pause();
-		this.#stdin = void 0;
-		this.#stdinWasPaused = false;
-		this.#stdinWasRaw = false;
-	}
-};
-const stdinDiscarder = new StdinDiscarder();
-var stdin_discarder_default = Object.freeze(stdinDiscarder);
-// node_modules/.pnpm/ora@10.0.0/node_modules/ora/index.js
-const SYNCHRONIZED_OUTPUT_ENABLE = "\x1B[?2026h";
-const SYNCHRONIZED_OUTPUT_DISABLE = "\x1B[?2026l";
-const TRUNCATION_MESSAGE = "... (content truncated to fit terminal)";
-const STYLE_RESET = "\x1B[0m";
-const TAB_STOP = 8;
-const segmenter = new Intl.Segmenter();
-const controlCharacter = /(?<control>[\t\n\r])/v;
-const printableAscii = /^[ -~]+$/v;
-const tabStopWidth = (column, columns) => {
-	const nextStop = Math.floor(column / TAB_STOP) * TAB_STOP + TAB_STOP;
-	return Math.max(0, Math.min(nextStop, columns - 1) - column);
-};
-const layOut = (text, columns) => {
-	const rows = [];
-	let cells;
-	let column;
-	let expandedText = "";
-	const startRow = () => {
-		cells = [];
-		column = 0;
-		rows.push(cells);
-	};
-	const writeGrapheme = (grapheme, width) => {
-		if (width === 0) return;
-		if (column + width > columns) startRow();
-		cells[column++] = grapheme;
-		for (let index = 1; index < width; index++) cells[column++] = "";
-	};
-	const writeTab = () => {
-		const end = column + tabStopWidth(column, columns);
-		expandedText += " ".repeat(end - column);
-		for (; column < end; column++) cells[column] ??= " ";
-	};
-	startRow();
-	for (const part of stripVTControlCharacters(text).split(controlCharacter)) {
-		if (part === "	") {
-			writeTab();
-			continue;
-		}
-		expandedText += part;
-		if (part === "\n") startRow();
-		else if (part === "\r") column = 0;
-		else if (printableAscii.test(part)) for (const character of part) writeGrapheme(character, 1);
-		else for (const { segment } of segmenter.segment(part)) writeGrapheme(segment, stringWidth(segment));
-	}
-	return {
-		rows,
-		expandedText
-	};
-};
-const rowCount = (text, columns) => layOut(text, columns).rows.length;
-const formatAffix = (value, separator, isPlaceBefore) => {
-	const resolved = typeof value === "function" ? value() : value;
-	if (typeof resolved === "string" && resolved !== "") return isPlaceBefore ? separator + resolved : resolved + separator;
-	return "";
-};
-const activeHooksPerStream = /* @__PURE__ */ new Map();
-const originalWritesPerStream = /* @__PURE__ */ new Map();
-const validColors = /* @__PURE__ */ new Set([
-	"black",
-	"red",
-	"green",
-	"yellow",
-	"blue",
-	"magenta",
-	"cyan",
-	"white",
-	"gray"
-]);
-var Ora = class {
-	#linesToClear = 0;
-	#frameIndex = -1;
-	#lastFrameTime = 0;
-	#renderedFrame;
-	#renderedColumns;
-	#options;
-	#spinner;
-	#stream;
-	#id;
-	#hookedStreams = /* @__PURE__ */ new Set();
-	#isInternalWrite = false;
-	#drainHandler;
-	#hasUnfinishedLine = false;
-	#isDiscardingStdin = false;
-	#color;
-	constructor(options) {
-		if (typeof options === "string") options = { text: options };
-		this.#options = {
-			color: "cyan",
-			stream: process$2.stderr,
-			discardStdin: true,
-			hideCursor: true,
-			...options
-		};
-		this.color = this.#options.color;
-		this.#stream = this.#options.stream ?? process$2.stderr;
-		if (typeof this.#options.isEnabled !== "boolean") this.#options.isEnabled = isInteractive({ stream: this.#stream });
-		if (typeof this.#options.isSilent !== "boolean") this.#options.isSilent = false;
-		if (this.#options.interval !== void 0 && !(Number.isSafeInteger(this.#options.interval) && this.#options.interval > 0)) throw new Error("The `interval` option must be a positive integer");
-		const userInterval = this.#options.interval;
-		this.spinner = this.#options.spinner;
-		this.#options.interval = userInterval;
-		this.text = this.#options.text;
-		this.prefixText = this.#options.prefixText;
-		this.suffixText = this.#options.suffixText;
-		this.indent = this.#options.indent;
-		if (process$2.env.NODE_ENV !== "test") return;
-		this._stream = this.#stream;
-		this._isEnabled = this.#options.isEnabled;
-		Object.defineProperties(this, {
-			_linesToClear: {
-				get() {
-					return this.#linesToClear;
-				},
-				set(newValue) {
-					this.#linesToClear = newValue;
-				}
-			},
-			_frameIndex: { get() {
-				return this.#frameIndex;
-			} },
-			_renderedFrame: { get() {
-				return this.#renderedFrame;
-			} },
-			_renderedColumns: { get() {
-				return this.#renderedColumns;
-			} },
-			_lineCount: { get() {
-				const { prefixText, suffixText } = this.#options;
-				const line = this.#buildOutputLine("-", this.#options.text, typeof prefixText === "function" ? "" : prefixText, typeof suffixText === "function" ? "" : suffixText);
-				const fullText = " ".repeat(this.#options.indent) + line;
-				return rowCount(fullText, this.#columns);
-			} }
-		});
-	}
-	#internalWrite(fn) {
-		this.#isInternalWrite = true;
-		try {
-			return fn();
-		} finally {
-			this.#isInternalWrite = false;
-		}
-	}
-	#tryRender() {
-		if (!this.isSpinning) return;
-		try {
-			this.render();
-		} catch {
-			this.#release();
-			this.#showCursor();
-		}
-	}
-	#showCursor() {
-		if (!this.#options.hideCursor) return;
-		try {
-			cliCursor.show(this.#stream);
-		} catch {}
-	}
-	#stringifyChunk(chunk, encoding) {
-		if (chunk === void 0 || chunk === null) return "";
-		if (typeof chunk === "string") return chunk;
-		if (Buffer.isBuffer(chunk) || ArrayBuffer.isView(chunk)) {
-			const normalizedEncoding = typeof encoding === "string" && encoding && encoding !== "buffer" ? encoding : "utf8";
-			return Buffer.from(chunk).toString(normalizedEncoding);
-		}
-		return String(chunk);
-	}
-	#release() {
-		clearInterval(this.#id);
-		this.#id = void 0;
-		this.#frameIndex = -1;
-		this.#lastFrameTime = 0;
-		this.#uninstallHook();
-		if (this.#drainHandler) {
-			this.#stream.removeListener("drain", this.#drainHandler);
-			this.#drainHandler = void 0;
-		}
-		this.#hasUnfinishedLine = false;
-		if (!this.#isDiscardingStdin) return;
-		this.#isDiscardingStdin = false;
-		stdin_discarder_default.stop();
-	}
-	#buildOutputLine(symbol, text, prefixText, suffixText) {
-		const hasSymbol = symbol !== "";
-		const fullPrefixText = formatAffix(prefixText, hasSymbol || typeof text === "string" && text !== "" ? " " : "", false);
-		const fullText = typeof text === "string" ? (hasSymbol ? " " : "") + text : "";
-		const fullSuffixText = formatAffix(suffixText, hasSymbol && text === "" ? "" : " ", true);
-		return fullPrefixText + symbol + fullText + fullSuffixText;
-	}
-	#startRenderTimer() {
-		clearInterval(this.#id);
-		this.#id = setInterval(this.#tryRender.bind(this), this.interval);
-	}
-	get #columns() {
-		return this.#stream.columns || 80;
-	}
-	get #canMoveCursor() {
-		return Boolean(this.#stream.isTTY) && typeof this.#stream.cursorTo === "function" && typeof this.#stream.moveCursor === "function" && typeof this.#stream.clearLine === "function";
-	}
-	#clearDisplay() {
-		if (!this.#canMoveCursor || this.#linesToClear === 0) return;
-		const columns = this.#columns;
-		if (this.#renderedFrame !== void 0 && this.#renderedColumns !== columns) this.#linesToClear = Math.min(this.#linesToClear, rowCount(this.#renderedFrame, columns));
-		try {
-			this.#eraseRows(this.#linesToClear);
-		} finally {
-			this.#linesToClear = 0;
-			this.#renderedFrame = void 0;
-		}
-	}
-	#eraseRows(count) {
-		this.#internalWrite(() => {
-			this.#stream.cursorTo(0);
-			for (let index = 0; index < count; index++) {
-				if (index > 0) this.#stream.moveCursor(0, -1);
-				this.#stream.clearLine(1);
-			}
-		});
-	}
-	#hookStream(stream) {
-		if (!stream || this.#hookedStreams.has(stream) || !stream.isTTY || typeof stream.write !== "function") return;
-		if (activeHooksPerStream.has(stream)) console.warn("[ora] Multiple concurrent spinners detected. This may cause visual corruption. Use one spinner at a time.");
-		if (!originalWritesPerStream.has(stream)) originalWritesPerStream.set(stream, stream.write);
-		const originalWrite = stream.write;
-		this.#hookedStreams.add(stream);
-		activeHooksPerStream.set(stream, this);
-		stream.write = (chunk, encoding, callback) => this.#hookedWrite(stream, originalWrite, chunk, encoding, callback);
-	}
-	/**
-	Intercept stream writes while spinner is active to handle external writes cleanly without visual corruption.
-	Hooks process stdio streams and the active spinner stream so console.log(), console.error(), and direct writes stay tidy.
-	*/
-	#installHook() {
-		if (!this.isEnabled || this.#hookedStreams.size > 0) return;
-		const streamsToHook = /* @__PURE__ */ new Set([
-			this.#stream,
-			process$2.stdout,
-			process$2.stderr
-		]);
-		for (const stream of streamsToHook) this.#hookStream(stream);
-	}
-	#uninstallHook() {
-		for (const stream of this.#hookedStreams) {
-			if (activeHooksPerStream.get(stream) === this) activeHooksPerStream.delete(stream);
-			if (activeHooksPerStream.has(stream)) continue;
-			const originalWrite = originalWritesPerStream.get(stream);
-			if (originalWrite === void 0) continue;
-			stream.write = originalWrite;
-			originalWritesPerStream.delete(stream);
-		}
-		this.#hookedStreams.clear();
-	}
-	#hookedWrite(stream, originalWrite, chunk, encoding, callback) {
-		if (typeof encoding === "function") {
-			callback = encoding;
-			encoding = void 0;
-		}
-		if (this.#isInternalWrite) return originalWrite.call(stream, chunk, encoding, callback);
-		this.#clearDisplay();
-		const chunkString = stripVTControlCharacters(this.#stringifyChunk(chunk, encoding));
-		if (chunkString !== "") this.#hasUnfinishedLine = !chunkString.endsWith("\n");
-		const writeResult = originalWrite.call(stream, chunk, encoding, callback);
-		this.#tryRender();
-		return writeResult;
-	}
-	get indent() {
-		return this.#options.indent;
-	}
-	set indent(indent = 0) {
-		if (!(indent >= 0 && Number.isSafeInteger(indent))) throw new Error("The `indent` option must be an integer from 0 and up");
-		this.#options.indent = indent;
-	}
-	get interval() {
-		return this.#options.interval ?? this.#spinner.interval ?? 100;
-	}
-	get spinner() {
-		return this.#spinner;
-	}
-	set spinner(spinner) {
-		if (typeof spinner === "object" && spinner !== null) {
-			if (!Array.isArray(spinner.frames) || spinner.frames.length === 0 || spinner.frames.some((frame) => typeof frame !== "string")) throw new Error("The given spinner must have a non-empty `frames` array of strings");
-			if (spinner.interval !== void 0 && !(Number.isSafeInteger(spinner.interval) && spinner.interval > 0)) throw new Error("`spinner.interval` must be a positive integer if provided");
-			this.#spinner = spinner;
-		} else if (spinner !== void 0 && (spinner === "default" || !Object.hasOwn(cli_spinners_default, spinner))) throw new Error(`There is no built-in spinner named '${spinner}'. See https://github.com/sindresorhus/cli-spinners/blob/main/spinners.json for a full list.`);
-		else if (isUnicodeSupported()) this.#spinner = cli_spinners_default[spinner ?? "dots"];
-		else this.#spinner = cli_spinners_default.line;
-		this.#frameIndex = -1;
-		this.#options.interval = void 0;
-		if (!this.isSpinning) return;
-		this.#startRenderTimer();
-		this.render();
-	}
-	get text() {
-		return this.#options.text;
-	}
-	set text(value = "") {
-		this.#options.text = value;
-	}
-	get prefixText() {
-		return this.#options.prefixText;
-	}
-	set prefixText(value = "") {
-		this.#options.prefixText = value;
-	}
-	get suffixText() {
-		return this.#options.suffixText;
-	}
-	set suffixText(value = "") {
-		this.#options.suffixText = value;
-	}
-	get isSpinning() {
-		return this.#id !== void 0;
-	}
-	get color() {
-		return this.#color;
-	}
-	set color(value) {
-		if (value !== void 0 && value !== false && !validColors.has(value)) throw new Error("The `color` option must be a valid color or `false` to disable");
-		this.#color = value;
-	}
-	get isEnabled() {
-		return this.#options.isEnabled && !this.#options.isSilent;
-	}
-	set isEnabled(value) {
-		if (typeof value !== "boolean") throw new TypeError("The `isEnabled` option must be a boolean");
-		this.#options.isEnabled = value;
-	}
-	get isSilent() {
-		return this.#options.isSilent;
-	}
-	set isSilent(value) {
-		if (typeof value !== "boolean") throw new TypeError("The `isSilent` option must be a boolean");
-		this.#options.isSilent = value;
-	}
-	frame() {
-		const now = Date.now();
-		if (this.#frameIndex === -1 || now - this.#lastFrameTime >= this.interval) {
-			this.#frameIndex = (this.#frameIndex + 1) % this.#spinner.frames.length;
-			this.#lastFrameTime = now;
-		}
-		const { frames } = this.#spinner;
-		let frame = frames[this.#frameIndex];
-		if (this.#color) frame = chalk[this.#color](frame);
-		const line = this.#buildOutputLine(frame, this.text, this.#options.prefixText, this.#options.suffixText);
-		return " ".repeat(this.#options.indent) + line;
-	}
-	clear() {
-		if (!this.isEnabled) return this;
-		this.#clearDisplay();
-		return this;
-	}
-	render() {
-		if (!this.isEnabled || this.#drainHandler || this.#hasUnfinishedLine) return this;
-		let frameContent = this.frame();
-		const useSynchronizedOutput = this.#stream.isTTY;
-		let shouldDisableSynchronizedOutput = false;
-		try {
-			if (useSynchronizedOutput) {
-				this.#internalWrite(() => this.#stream.write(SYNCHRONIZED_OUTPUT_ENABLE));
-				shouldDisableSynchronizedOutput = true;
-			}
-			if (this.#linesToClear > 0) this.#clearDisplay();
-			else if (this.#canMoveCursor) this.#internalWrite(() => this.#stream.cursorTo(0));
-			const columns = this.#columns;
-			let layout = layOut(frameContent, columns);
-			const maxRows = this.#stream.rows > 1 ? this.#stream.rows - 1 : void 0;
-			if (layout.rows.length > maxRows) {
-				let message = TRUNCATION_MESSAGE;
-				while (message.length > 1 && rowCount(message, columns) > maxRows) message = message.slice(0, -1);
-				let rowBudget = maxRows - rowCount(message, columns);
-				const keptLines = [];
-				for (const line of frameContent.split("\n")) {
-					const lineRows = layOut(line, columns).rows;
-					if (lineRows.length > rowBudget) {
-						keptLines.push(...lineRows.slice(0, rowBudget).map((cells) => cells.join("")));
-						break;
-					}
-					keptLines.push(line);
-					rowBudget -= lineRows.length;
-				}
-				frameContent = [...keptLines, STYLE_RESET + message].join("\n");
-				layout = layOut(frameContent, columns);
-			}
-			if (this.#internalWrite(() => this.#stream.write(frameContent)) === false && this.#stream.isTTY) {
-				this.#drainHandler = () => {
-					this.#drainHandler = void 0;
-					this.#tryRender();
-				};
-				this.#stream.once("drain", this.#drainHandler);
-			}
-			this.#linesToClear = layout.rows.length;
-			this.#renderedFrame = layout.expandedText;
-			this.#renderedColumns = columns;
-		} finally {
-			if (shouldDisableSynchronizedOutput) this.#internalWrite(() => this.#stream.write(SYNCHRONIZED_OUTPUT_DISABLE));
-		}
-		return this;
-	}
-	start(text) {
-		if (text !== void 0) this.text = text;
-		if (this.isSpinning || this.isSilent) return this;
-		if (!this.isEnabled) {
-			const symbol = this.text ? "-" : "";
-			const line = " ".repeat(this.#options.indent) + this.#buildOutputLine(symbol, this.text, this.#options.prefixText, this.#options.suffixText);
-			if (line.trim() !== "") this.#internalWrite(() => this.#stream.write(line + "\n"));
-			return this;
-		}
-		if (this.#options.hideCursor) cliCursor.hide(this.#stream);
-		if (this.#options.discardStdin && process$2.stdin.isTTY) {
-			stdin_discarder_default.start();
-			this.#isDiscardingStdin = true;
-		}
-		this.#installHook();
-		try {
-			this.render();
-		} catch (error) {
-			this.#release();
-			this.#showCursor();
-			throw error;
-		}
-		this.#startRenderTimer();
-		return this;
-	}
-	stop() {
-		const wasSpinning = this.isSpinning;
-		this.#release();
-		try {
-			this.#clearDisplay();
-		} catch {}
-		if (wasSpinning) this.#showCursor();
-		return this;
-	}
-	succeed(text) {
-		return this.stopAndPersist({
-			symbol: success,
-			text
-		});
-	}
-	fail(text) {
-		return this.stopAndPersist({
-			symbol: error,
-			text
-		});
-	}
-	warn(text) {
-		return this.stopAndPersist({
-			symbol: warning,
-			text
-		});
-	}
-	info(text) {
-		return this.stopAndPersist({
-			symbol: info,
-			text
-		});
-	}
-	stopAndPersist(options) {
-		const hasUnfinishedLine = this.#hasUnfinishedLine;
-		this.stop();
-		if (this.isSilent) return this;
-		const symbolText = String(options?.symbol ?? " ");
-		const renderedSymbol = this.isEnabled && this.#stream.isTTY ? symbolText : stripVTControlCharacters(symbolText);
-		const text = options?.text ?? this.text;
-		const prefixText = options?.prefixText ?? this.#options.prefixText;
-		const suffixText = options?.suffixText ?? this.#options.suffixText;
-		const textToWrite = (hasUnfinishedLine ? "\n" : "") + " ".repeat(this.#options.indent) + this.#buildOutputLine(renderedSymbol, text, prefixText, suffixText) + "\n";
-		this.#internalWrite(() => this.#stream.write(textToWrite));
-		return this;
-	}
-};
-function ora(options) {
-	return new Ora(options);
-}
-// src/command.ts
-const DRIZZLE_STATUS_WARNING = "Drizzle has no database status command. This checks migration files for conflicts and does not query the database.";
-const SUPABASE_SCRIPT_WARNING = "This script is not passed the selected URL. The Supabase CLI reads --remote, not DATABASE_URL, so the script uses whatever target it already has.";
-const NO_COMMAND$1 = "No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.";
-function buildCommand(input) {
-	const warnings = [];
-	if (input.script && supabaseScriptNeedsWarning(input)) warnings.push(SUPABASE_SCRIPT_WARNING);
-	const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings);
-	return {
-		argv: shouldWrapVarlock(input) ? wrapVarlock(input.packageManager, input.yarnMajor, command) : command,
-		warnings
-	};
-}
-function shouldWrapVarlock(input) {
-	if (!input.hasVarlock) return false;
-	if (input.script?.command.includes("varlock")) return false;
-	if (input.script === null && input.tool === "payload") return false;
-	return true;
-}
-function supabaseScriptNeedsWarning(input) {
-	const command = input.script?.command ?? "";
-	return input.tool === "supabase" || input.supabasePackage || command.includes("supabase");
-}
-function scriptArgv(input, script) {
-	return runScript(input.packageManager, input.yarnMajor, script.name, []);
-}
-function defaultArgv(input, warnings) {
-	switch (input.tool) {
-		case "prisma": return runBinary(input.packageManager, input.yarnMajor, "prisma", prismaArgs(requirePrismaMajor(input.prismaMajor, input.packageManager), input.action, input.url));
-		case "drizzle":
-			if (input.action === "status") warnings.push(DRIZZLE_STATUS_WARNING);
-			return runBinary(input.packageManager, input.yarnMajor, "drizzle-kit", drizzleArgs(input.action, input.url));
-		case "payload": return payloadArgv(input);
-		case "supabase": return supabaseArgv(input);
-		case null: throw new Error(NO_COMMAND$1);
-		default: return assertNever(input.tool);
-	}
-}
-function requirePrismaMajor(major, packageManager) {
-	if (major === null || !Number.isInteger(major) || major < 0) throw new Error(`Prisma was detected, but the prisma CLI version could not be read. Install dependencies with ${packageManager} and try again.`);
-	return major;
-}
-function prismaArgs(major, action, url) {
-	if (major >= 8) {
-		if (action === "status") return [
-			"migration",
-			"status",
-			"--db",
-			url
-		];
-		return [
-			"db",
-			"migrate",
-			"--db",
-			url,
-			"--no-advance-ref"
-		];
-	}
-	if (action === "status") return ["migrate", "status"];
-	return ["migrate", "deploy"];
-}
-function drizzleArgs(action, url) {
-	if (action === "status") return ["check"];
-	return [
-		"migrate",
-		"--url",
-		url
-	];
-}
-function payloadArgv(input) {
-	const argument = input.action === "status" ? "migrate:status" : "migrate";
-	if (input.payloadScript !== null && input.payloadScript.trim() !== "") return runScript(input.packageManager, input.yarnMajor, "payload", [argument]);
-	return runBinary(input.packageManager, input.yarnMajor, "payload", [argument]);
-}
-function supabaseArgv(input) {
-	const args = input.action === "status" ? [
-		"migration",
-		"list",
-		`--remote=${input.url}`
-	] : [
-		"db",
-		"push",
-		`--remote=${input.url}`,
-		"--yes"
-	];
-	if (input.supabasePackage) return runBinary(input.packageManager, input.yarnMajor, "supabase", args);
-	return ["supabase", ...args];
-}
-function runScript(packageManager, yarnMajor, script, args) {
-	switch (packageManager) {
-		case "pnpm": return args.length > 0 ? [
-			"pnpm",
-			"run",
-			"--silent",
-			script,
-			"--",
-			...args
-		] : [
-			"pnpm",
-			"run",
-			"--silent",
-			script
-		];
-		case "npm": return args.length > 0 ? [
-			"npm",
-			"run",
-			"--silent",
-			script,
-			"--",
-			...args
-		] : [
-			"npm",
-			"run",
-			"--silent",
-			script
-		];
-		case "yarn": return yarnArgv(yarnMajor, args.length > 0 ? [script, ...args] : ["run", script]);
-		case "bun": return [
-			"bun",
-			"run",
-			"--silent",
-			script,
-			...args
-		];
-		default: return assertNever(packageManager);
-	}
-}
-function runBinary(packageManager, yarnMajor, bin, args) {
-	switch (packageManager) {
-		case "pnpm": return [
-			"pnpm",
-			"exec",
-			"--",
-			bin,
-			...args
-		];
-		case "npm": return [
-			"npm",
-			"exec",
-			"--",
-			bin,
-			...args
-		];
-		case "yarn":
-			if (yarnMajor === 2) return [
-				"yarn",
-				"exec",
-				"--",
-				bin,
-				...args
-			];
-			return yarnArgv(yarnMajor, [
-				"run",
-				bin,
-				...args
-			]);
-		case "bun": return [
-			"bunx",
-			bin,
-			...args
-		];
-		default: return assertNever(packageManager);
-	}
-}
-function wrapVarlock(packageManager, yarnMajor, command) {
-	switch (packageManager) {
-		case "pnpm": return [
-			"pnpm",
-			"exec",
-			"--",
-			"varlock",
-			"run",
-			"--",
-			...command
-		];
-		case "npm": return [
-			"npm",
-			"exec",
-			"--",
-			"varlock",
-			"run",
-			"--",
-			...command
-		];
-		case "yarn":
-			if (yarnMajor === 2) return [
-				"yarn",
-				"exec",
-				"--",
-				"varlock",
-				"run",
-				"--",
-				...command
-			];
-			return yarnArgv(yarnMajor, [
-				"run",
-				"varlock",
-				"run",
-				"--",
-				...command
-			]);
-		case "bun": return [
-			"bunx",
-			"varlock",
-			"run",
-			"--",
-			...command
-		];
-		default: return assertNever(packageManager);
-	}
-}
-function yarnArgv(yarnMajor, args) {
-	if (yarnMajor === 2) return ["yarn", ...args];
-	return [
-		"yarn",
-		"--silent",
-		...args
-	];
-}
-function assertNever(value) {
-	throw new Error(`Unexpected value: ${String(value)}`);
-}
-// src/env.ts
-var EnvError = class extends Error {
-	exitCode;
-	constructor(message, exitCode) {
-		super(message);
-		this.name = "EnvError";
-		this.exitCode = exitCode;
-	}
-};
-const DATABASE_URL_NAMES = [
-	"DATABASE_URL_STAGING_UNPOOLED",
-	"DATABASE_URL_STAGING",
-	"DATABASE_URL_PRODUCTION_UNPOOLED",
-	"DATABASE_URL_PRODUCTION"
-];
-const PAIRS = [{
-	name: "staging",
-	unpooledName: "DATABASE_URL_STAGING_UNPOOLED",
-	bareName: "DATABASE_URL_STAGING"
-}, {
-	name: "production",
-	unpooledName: "DATABASE_URL_PRODUCTION_UNPOOLED",
-	bareName: "DATABASE_URL_PRODUCTION"
-}];
-const MISSING_URL_MESSAGE = "No staging or production database URL is set. Set DATABASE_URL_STAGING_UNPOOLED or DATABASE_URL_STAGING, and/or DATABASE_URL_PRODUCTION_UNPOOLED or DATABASE_URL_PRODUCTION.";
-const MAX_OUTPUT_BYTES = 8388608;
-async function resolveEnvironments(input) {
-	const envValues = readEnvValues(input.env);
-	const values = input.hasVarlock ? overlay(await loadVarlockValues(input), envValues) : envValues;
-	const environments = [];
-	const warnings = [];
-	for (const pair of PAIRS) {
-		const unpooled = values.get(pair.unpooledName);
-		if (unpooled !== void 0) {
-			environments.push({
-				name: pair.name,
-				url: unpooled,
-				sourceName: pair.unpooledName,
-				unpooled: true
-			});
-			continue;
-		}
-		const bare = values.get(pair.bareName);
-		if (bare === void 0) continue;
-		environments.push({
-			name: pair.name,
-			url: bare,
-			sourceName: pair.bareName,
-			unpooled: false
-		});
-		warnings.push(`Using ${pair.bareName} without an unpooled URL. Migrations should use an unpooled connection.`);
-	}
-	if (environments.length === 0) throw new EnvError(MISSING_URL_MESSAGE, 1);
-	return {
-		environments,
-		warnings
-	};
-}
-function readEnvValues(env) {
-	const values = /* @__PURE__ */ new Map();
-	for (const name of DATABASE_URL_NAMES) {
-		if (!Object.hasOwn(env, name)) continue;
-		const value = usableString(env[name]);
-		if (value !== void 0) values.set(name, value);
-	}
-	return values;
-}
-function overlay(varlockValues, envValues) {
-	const merged = new Map(varlockValues);
-	for (const [name, value] of envValues) merged.set(name, value);
-	return merged;
-}
-function usableString(value) {
-	if (typeof value !== "string") return void 0;
-	const trimmed = value.trim();
-	if (trimmed.length === 0) return void 0;
-	return trimmed;
-}
-async function loadVarlockValues(input) {
-	const invocation = varlockInvocation(input.packageManager, input.yarnMajor);
-	const result = await captureCommand(invocation.command, invocation.args, input.cwd, input.env);
-	if (result.status !== 0) {
-		const stderr = stderrForDisplay(result.stderr);
-		if (stderr.length > 0) console.error(stderr);
-		throw new EnvError(`varlock load failed (exit ${result.status}).`, result.status);
-	}
-	let parsed;
+async function fileSize(file) {
 	try {
-		parsed = JSON.parse(stripBom(result.stdout));
+		return (await stat(file)).size;
 	} catch {
-		throw new EnvError("varlock load did not return JSON.", 1);
-	}
-	if (!isRecord$1(parsed)) throw new EnvError("varlock load did not return an environment map.", 1);
-	const values = /* @__PURE__ */ new Map();
-	for (const name of DATABASE_URL_NAMES) {
-		if (!Object.hasOwn(parsed, name)) continue;
-		const value = usableString(parsed[name]);
-		if (value !== void 0) values.set(name, value);
-	}
-	return values;
-}
-function varlockInvocation(packageManager, yarnMajor) {
-	const loadArgs = [
-		"varlock",
-		"load",
-		"--format",
-		"json"
-	];
-	switch (packageManager) {
-		case "pnpm": return {
-			command: "pnpm",
-			args: [
-				"exec",
-				"--",
-				...loadArgs
-			]
-		};
-		case "npm": return {
-			command: "npm",
-			args: [
-				"exec",
-				"--",
-				...loadArgs
-			]
-		};
-		case "bun": return {
-			command: "bunx",
-			args: loadArgs
-		};
-		case "yarn":
-			if (yarnMajor === 1) return {
-				command: "yarn",
-				args: [
-					"--silent",
-					"run",
-					...loadArgs
-				]
-			};
-			return {
-				command: "yarn",
-				args: [
-					"exec",
-					"--",
-					...loadArgs
-				]
-			};
-		default: throw new EnvError(`Unsupported package manager: ${String(packageManager)}`, 1);
+		return null;
 	}
 }
-function captureCommand(command, args, cwd, env) {
-	assertWorkingDirectory(cwd);
-	return new Promise((resolve, reject) => {
-		let child;
-		try {
-			child = spawnVarlock(command, args, cwd, env);
-		} catch (error) {
-			reject(new EnvError(redactSecrets(error instanceof Error ? error.message : `Could not run ${command}.`), 1));
-			return;
-		}
-		if (!child.stdout || !child.stderr) {
-			child.kill("SIGKILL");
-			reject(new EnvError("varlock load failed.", 1));
-			return;
-		}
-		const stdoutChunks = [];
-		const stderrChunks = [];
-		let stdoutLength = 0;
-		let stderrLength = 0;
-		let settled = false;
-		const fail = (error) => {
-			if (settled) return;
-			settled = true;
-			stdoutChunks.length = 0;
-			stderrChunks.length = 0;
-			child.stdout?.destroy();
-			child.stderr?.destroy();
-			child.kill("SIGKILL");
-			reject(error);
+// src/schema.ts
+const OP_REF = /^op:\/\/[A-Za-z0-9][A-Za-z0-9._~:/?#@!$&*+,;=%|-]*$/;
+function isOpRef(value) {
+	return value.length <= 500 && OP_REF.test(value) && !value.includes("..") && !value.startsWith("-");
+}
+function classifyValue(raw) {
+	const ref = /op:\/\/[^\s"')]+/.exec(raw)?.[0];
+	if (ref) {
+		if (!isOpRef(ref)) return { kind: "unsupported" };
+		return {
+			kind: "op",
+			ref
 		};
-		const take = (chunks, current, chunk, stream) => {
-			const next = current + chunk.length;
-			if (next > MAX_OUTPUT_BYTES) {
-				fail(new EnvError(`varlock load ${stream} was too large.`, 1));
-				return current;
-			}
-			chunks.push(chunk);
-			return next;
+	}
+	const literal = raw.replace(/^(['"])(.*)\1$/, "$2").trim();
+	if (!literal) return { kind: "empty" };
+	if (/^[a-z][a-z0-9+.-]*:/i.test(literal)) {
+		if (literal.toLowerCase().startsWith("op:")) return { kind: "unsupported" };
+		return {
+			kind: "literal",
+			value: literal
 		};
-		child.stdout.on("data", (chunk) => {
-			if (settled) return;
-			stdoutLength = take(stdoutChunks, stdoutLength, chunk, "stdout");
+	}
+	return { kind: "unsupported" };
+}
+function parseSchema(text) {
+	const items = /* @__PURE__ */ new Map();
+	let pending = [];
+	let defaultSensitive = false;
+	const lines = text.split(/\r?\n/);
+	if (lines.length > 2e4) throw new EnvError("The schema file has too many lines.", 1);
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = (lines[index] ?? "").trim();
+		if (!line) {
+			pending = [];
+			continue;
+		}
+		if (line.startsWith("#")) {
+			if (items.size === 0 && /@defaultSensitive=true\b/.test(line)) defaultSensitive = true;
+			pending.push(line);
+			continue;
+		}
+		const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+		if (match?.[1] !== void 0 && match[2] !== void 0) items.set(match[1], {
+			key: match[1],
+			raw: match[2].trim(),
+			decorators: pending.join(" "),
+			line: index + 1
 		});
-		child.stderr.on("data", (chunk) => {
-			if (settled) return;
-			stderrLength = take(stderrChunks, stderrLength, chunk, "stderr");
+		pending = [];
+	}
+	return {
+		items,
+		defaultSensitive
+	};
+}
+function labelFromToken(token) {
+	return token.toLowerCase().split("_").filter((word) => word.length > 0).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+}
+function tokenFromLabel(label) {
+	return label.trim().replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "").toUpperCase();
+}
+function isProductionLabel(label) {
+	return /^production$/i.test(label.trim());
+}
+async function readSchemaFile(cwd, schemaFile) {
+	const root = resolve(cwd);
+	const absolute = resolve(root, schemaFile);
+	if (!isInside(root, absolute)) throw new EnvError("The schema file must stay inside the project.", 1);
+	let real = absolute;
+	try {
+		real = await realpath(absolute);
+	} catch (error) {
+		if (isMissing$2(error)) return null;
+		throw new EnvError(`Could not read ${schemaFile}.`, 1);
+	}
+	if (!isInside(root, real)) throw new EnvError("The schema file must stay inside the project.", 1);
+	let info;
+	try {
+		info = await stat(real);
+	} catch (error) {
+		if (isMissing$2(error)) return null;
+		throw new EnvError(`Could not read ${schemaFile}.`, 1);
+	}
+	if (!info.isFile()) throw new EnvError(`${schemaFile} is not a file.`, 1);
+	if (info.size > 1e6) throw new EnvError(`${schemaFile} is too large to read.`, 1);
+	const text = await readFile(real, "utf8");
+	return text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+}
+function discoverTargets(input) {
+	const schema = input.schemaText ? parseSchema(input.schemaText) : emptySchema();
+	const warnings = [];
+	const targets = input.config.targets ? explicitTargets(input, schema, warnings) : conventionTargets(input, schema, warnings);
+	for (const target of targets) target.extras = extrasFor(target.token, input, schema);
+	return {
+		targets,
+		warnings
+	};
+}
+function missingTargetsMessage(config) {
+	if (config.targets) return "None of the \"sandpiper.targets\" variables in package.json is usable.";
+	if (config.dbEnvVar === "DATABASE_URL" && config.schemaFile === ".env.schema") return [
+		"No staging or production database URL is set.",
+		"Set DATABASE_URL_STAGING_UNPOOLED or DATABASE_URL_STAGING, and/or",
+		"DATABASE_URL_PRODUCTION_UNPOOLED or DATABASE_URL_PRODUCTION,",
+		"or add DATABASE_URL_<TARGET>_UNPOOLED to .env.schema."
+	].join(" ");
+	return `No database target is available. Add ${config.dbEnvVar}_<TARGET>_UNPOOLED to the environment or to ${config.schemaFile}, or name targets in package.json under "sandpiper.targets".`;
+}
+function shellOverrideWarnings(dbEnvVar, schemaFile, env) {
+	const value = envValue(env, dbEnvVar);
+	if (value === void 0) return [];
+	return [`${dbEnvVar} is set in this shell (${value.toLowerCase().startsWith("op://") ? sanitizeDisplay(value, 180) : maskUri(value)}). varlock lets it win over ${schemaFile}, so a dev server would push schema changes straight to that database.`, "Unset it unless you mean to develop against it."];
+}
+async function resolveTarget(target, schemaFile) {
+	const url = await resolveClassified(target.value, target.key);
+	const extras = {};
+	const warnings = [];
+	for (const extra of target.extras) {
+		if (extra.missing || extra.value.kind === "empty") {
+			warnings.push(`No ${extra.key} in ${schemaFile}; the project's own ${extra.name} will be used.`);
+			continue;
+		}
+		if (extra.value.kind === "unsupported") {
+			warnings.push(`${extra.key} is a varlock expression without an op:// reference or a plain URI, so it was not set.`);
+			continue;
+		}
+		extras[extra.name] = await resolveClassified(extra.value, extra.key);
+	}
+	return {
+		url,
+		masked: maskUri(url),
+		extras,
+		warnings
+	};
+}
+function shownSecret(value) {
+	return value.kind === "op" ? value.ref : maskUri(value.value);
+}
+function explicitTargets(input, schema, warnings) {
+	const targets = [];
+	const specs = input.config.targets;
+	if (!specs) return targets;
+	for (const [label, spec] of Object.entries(specs)) {
+		const token = tokenFromLabel(label);
+		const resolved = resolveKey(spec.key, input.env, schema, warnings, { blockMessage: true });
+		if (!resolved) {
+			warnings.push(`${spec.key} (named in package.json but not usable)`);
+			continue;
+		}
+		if (resolved.value.kind !== "op" && resolved.value.kind !== "literal") continue;
+		targets.push({
+			label,
+			key: spec.key,
+			token,
+			value: resolved.value,
+			sensitive: resolved.sensitive,
+			requiresMerge: spec.requiresMerge ?? isProductionLabel(label),
+			bare: false,
+			extras: []
 		});
-		child.on("error", (error) => {
-			if (settled) return;
-			settled = true;
-			if (error.code === "ENOENT") {
-				reject(new EnvError(`${command} was not found on PATH.`, 1));
-				return;
-			}
-			reject(new EnvError(redactSecrets(error.message || `Could not run ${command}.`), 1));
+	}
+	return targets;
+}
+function conventionTargets(input, schema, warnings) {
+	const unpooled = /* @__PURE__ */ new Map();
+	const bare = /* @__PURE__ */ new Map();
+	const prefix = `${input.config.dbEnvVar}_`;
+	const keys = new Set(schema.items.keys());
+	for (const key of Object.keys(input.env)) if (key.startsWith(prefix)) keys.add(key);
+	const unpooledPattern = new RegExp(`^${escapeRegExp(prefix)}([A-Z0-9]+(?:_[A-Z0-9]+)*)_UNPOOLED$`);
+	const barePattern = new RegExp(`^${escapeRegExp(prefix)}([A-Z0-9]+(?:_[A-Z0-9]+)*)$`);
+	for (const key of keys) {
+		const unpooledToken = unpooledPattern.exec(key)?.[1];
+		if (unpooledToken) {
+			unpooled.set(unpooledToken, key);
+			continue;
+		}
+		const bareToken = barePattern.exec(key)?.[1];
+		if (bareToken && !bareToken.endsWith("_UNPOOLED")) bare.set(bareToken, key);
+	}
+	const tokens = [.../* @__PURE__ */ new Set([...unpooled.keys(), ...bare.keys()])].toSorted((left, right) => {
+		return rankToken(left) - rankToken(right) || left.localeCompare(right);
+	});
+	const targets = [];
+	for (const token of tokens) {
+		const chosen = choosePair(token, unpooled.get(token), bare.get(token), input.env, schema, warnings);
+		if (!chosen) continue;
+		const label = labelFromToken(token);
+		targets.push({
+			label,
+			key: chosen.key,
+			token,
+			value: chosen.value,
+			sensitive: chosen.sensitive,
+			requiresMerge: isProductionLabel(label),
+			bare: chosen.bare,
+			extras: []
 		});
-		child.on("close", (code, signal) => {
-			if (settled) return;
-			settled = true;
-			resolve({
-				status: exitStatus(code, signal),
-				stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-				stderr: Buffer.concat(stderrChunks).toString("utf8")
-			});
-		});
+		if (chosen.bare) warnings.push(`Using ${chosen.key} without an unpooled URL. Migrations should use an unpooled connection.`);
+	}
+	return targets;
+}
+function choosePair(token, unpooledKey, bareKey, env, schema, warnings) {
+	if (unpooledKey) {
+		const resolved = resolveKey(unpooledKey, env, schema, warnings, { blockMessage: true });
+		if (resolved?.value.kind === "op" || resolved?.value.kind === "literal") return {
+			key: unpooledKey,
+			value: resolved.value,
+			sensitive: resolved.sensitive,
+			bare: false
+		};
+	}
+	if (bareKey) {
+		const resolved = resolveKey(bareKey, env, schema, warnings, { blockMessage: true });
+		if (resolved?.value.kind === "op" || resolved?.value.kind === "literal") return {
+			key: bareKey,
+			value: resolved.value,
+			sensitive: resolved.sensitive,
+			bare: true
+		};
+	}
+	if (!unpooledKey && !bareKey) return null;
+	warnings.push(`${labelFromToken(token)} (${unpooledKey ?? bareKey} is not a URI or an op:// reference)`);
+	return null;
+}
+function resolveKey(key, env, schema, warnings, options) {
+	const item = schema.items.get(key);
+	const sensitive = item ? itemIsSensitive(item, schema.defaultSensitive) : null;
+	const fromEnv = envValue(env, key);
+	if (fromEnv !== void 0) {
+		const classified = classifyValue(fromEnv);
+		if (classified.kind === "op" || classified.kind === "literal") return {
+			value: classified,
+			sensitive
+		};
+		if (options.blockMessage) warnings.push(`${key} is set in the environment but is not a URI or an op:// reference, so it was skipped.`);
+		return {
+			value: { kind: "unsupported" },
+			sensitive
+		};
+	}
+	if (!item) return null;
+	const classified = classifyValue(item.raw);
+	if (classified.kind === "empty") {
+		warnings.push(`${key} (no value)`);
+		return {
+			value: classified,
+			sensitive
+		};
+	}
+	if (classified.kind === "unsupported") {
+		warnings.push(`${key} (value is a varlock expression without an op:// reference; Sandpiper can only resolve op:// references and plain URIs)`);
+		return {
+			value: classified,
+			sensitive
+		};
+	}
+	return {
+		value: classified,
+		sensitive
+	};
+}
+function extrasFor(token, input, schema) {
+	if (!token) return [];
+	return input.config.extraEnvVars.map((name) => {
+		const key = `${name}_${token}`;
+		const item = schema.items.get(key);
+		const fromEnv = envValue(input.env, key);
+		if (fromEnv !== void 0) return {
+			name,
+			key,
+			value: classifyValue(fromEnv),
+			missing: false
+		};
+		if (!item) return {
+			name,
+			key,
+			value: { kind: "empty" },
+			missing: true
+		};
+		return {
+			name,
+			key,
+			value: classifyValue(item.raw),
+			missing: false
+		};
 	});
 }
-function spawnVarlock(command, args, cwd, env) {
-	const childEnv = envForSpawn(env);
-	if (process.platform === "win32") {
-		const commandLine = [quoteCmdArgument(command), ...args.map(quoteCmdArgument)].join(" ");
-		return spawn(commandLine, {
-			cwd,
-			env: childEnv,
-			shell: true,
-			stdio: [
-				"ignore",
-				"pipe",
-				"pipe"
-			],
-			windowsHide: true
-		});
-	}
-	return spawn(command, args, {
-		cwd,
-		env: childEnv,
-		shell: false,
+function itemIsSensitive(item, defaultSensitive) {
+	if (defaultSensitive) return !/@sensitive=false\b/.test(item.decorators);
+	return /@sensitive\b(?!=false)/.test(item.decorators);
+}
+async function resolveClassified(value, key) {
+	if (value.kind === "literal") return value.value;
+	return readOp(value.ref, key);
+}
+async function readOp(ref, key) {
+	if (!isOpRef(ref)) throw new EnvError(`Could not resolve ${key} because its op:// reference is not usable.`, 1);
+	const result = spawnSync("op", [
+		"read",
+		"--no-newline",
+		ref
+	], {
+		encoding: "utf8",
 		stdio: [
 			"ignore",
 			"pipe",
 			"pipe"
 		],
-		windowsHide: true
+		maxBuffer: 1048576,
+		timeout: 6e4
 	});
-}
-function quoteCmdArgument(arg) {
-	return `"${arg.replaceAll("\"", "\"\"")}"`;
-}
-function assertWorkingDirectory(cwd) {
-	try {
-		if (!statSync(cwd).isDirectory()) throw new EnvError("The working directory is not a directory.", 1);
-	} catch (error) {
-		if (error instanceof EnvError) throw error;
-		if ((typeof error === "object" && error !== null && "code" in error ? error.code : void 0) === "ENOENT") throw new EnvError("The working directory does not exist.", 1);
-		throw new EnvError("The working directory could not be read.", 1);
+	if (result.error) {
+		if (errnoCode(result.error) === "ENOENT") throw new EnvError(`Could not resolve ${key} (${ref}) because the 1Password CLI (\`op\`) is not installed.`, 1);
+		throw new EnvError(`Could not resolve ${key} (${ref}) with the 1Password CLI.`, 1);
 	}
+	if ((result.status ?? 1) !== 0) {
+		const detail = sanitizeDisplay(redactUrls(result.stderr ?? ""), 180);
+		throw new EnvError(`Could not resolve ${key} (${ref}) with the 1Password CLI (\`op read\`)${detail ? `: ${detail}` : ""}. Check that \`op\` is installed and signed in.`, 1);
+	}
+	const secret = (result.stdout ?? "").trim();
+	if (!secret) throw new EnvError(`The 1Password reference for ${key} was empty.`, 1);
+	return secret;
 }
-function envForSpawn(env) {
-	const copy = {};
-	for (const [key, value] of Object.entries(env)) if (typeof value === "string") copy[key] = value;
-	return copy;
+function envValue(env, key) {
+	if (!Object.hasOwn(env, key)) return void 0;
+	const value = env[key];
+	if (typeof value !== "string") return void 0;
+	const trimmed = value.trim();
+	if (!trimmed) return void 0;
+	return trimmed;
 }
-function exitStatus(code, signal) {
-	if (code !== null) return code;
-	if (signal !== null) return 128 + constants.signals[signal];
-	return 1;
-}
-function isRecord$1(value) {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function stripBom(text) {
-	if (text.charCodeAt(0) === 65279) return text.slice(1);
-	return text;
-}
-const MAX_STDERR_CHARS = 8e3;
-function stderrForDisplay(text) {
-	const cleaned = sanitizeTerminal(redactSecrets(text)).trim();
-	if (cleaned.length <= MAX_STDERR_CHARS) return cleaned;
-	return `${cleaned.slice(0, MAX_STDERR_CHARS)}\n[varlock stderr truncated]`;
-}
-function redactSecrets(text) {
-	return text.replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[redacted]").replace(/[^\s:/]+:[^@\s/]+@[^\s/]+/g, "[redacted]").replace(/(DATABASE_URL_(?:STAGING|PRODUCTION)(?:_UNPOOLED)?\s*=\s*)\S+/g, "$1[redacted]").replace(/("DATABASE_URL_(?:STAGING|PRODUCTION)(?:_UNPOOLED)?"\s*:\s*")(?:[^"\\]|\\.)*(")/g, "$1[redacted]$2");
-}
-function sanitizeTerminal(text) {
-	const parts = [];
-	let runStart = 0;
-	const flush = (end) => {
-		if (end > runStart) parts.push(text.slice(runStart, end));
+function emptySchema() {
+	return {
+		items: /* @__PURE__ */ new Map(),
+		defaultSensitive: false
 	};
-	for (let index = 0; index < text.length; index += 1) {
-		const code = text.charCodeAt(index);
-		if (code === 27) {
-			const skipped = skipEscapeSequence(text, index);
-			if (skipped > index) {
-				flush(index);
-				runStart = skipped;
-				index = skipped - 1;
-				continue;
-			}
-		}
-		if (!(code === 9 || code === 10 || code === 13 || code >= 32 && code !== 127)) {
-			flush(index);
-			runStart = index + 1;
-		}
-	}
-	flush(text.length);
-	return parts.join("");
 }
-function skipEscapeSequence(text, start) {
-	if (text.charCodeAt(start) !== 27) return start;
-	const next = text.charCodeAt(start + 1);
-	if (next === 93) {
-		for (let index = start + 2; index < text.length; index += 1) {
-			const code = text.charCodeAt(index);
-			if (code === 7) return index + 1;
-			if (code === 27 && text.charCodeAt(index + 1) === 92) return index + 2;
-		}
-		return text.length;
-	}
-	if (next !== 91) return start;
-	for (let index = start + 2; index < text.length; index += 1) {
-		const code = text.charCodeAt(index);
-		if (code >= 64 && code <= 126) return index + 1;
-	}
-	return text.length;
+function rankToken(token) {
+	if (token === "STAGING") return 0;
+	if (token === "PRODUCTION") return 1;
+	return 2;
 }
-// src/execute.ts
-const SECRET_ENV_KEYS = [
-	"DATABASE_URL",
-	"DATABASE_URI",
-	"POSTGRES_URL",
-	"DATABASE_URL_STAGING_UNPOOLED",
-	"DATABASE_URL_STAGING",
-	"DATABASE_URL_PRODUCTION_UNPOOLED",
-	"DATABASE_URL_PRODUCTION"
-];
-const DATABASE_URL_REFERENCE = "%DATABASE_URL%";
-function executeCommand(input) {
-	const secrets = collectSecrets(input.env, input.argv);
-	if (input.argv.length === 0 || !input.argv[0]) {
-		ora().fail("No command to run.");
-		return Promise.resolve(1);
+function escapeRegExp(value) {
+	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function isMissing$2(error) {
+	if (typeof error !== "object" || error === null || !("code" in error)) return false;
+	return error.code === "ENOENT" || error.code === "ENOTDIR";
+}
+function errnoCode(error) {
+	return error.code;
+}
+// src/generate.ts
+async function generate(project) {
+	if (!project.tools.includes("payload")) halt("Generate is only available for Payload. This project does not depend on payload.");
+	if (project.adapters.length > 0 && project.adapters.every((name) => name === "db-mongodb")) halt("This project only uses @payloadcms/db-mongodb. Mongo migrations are not generated from the schema; write them by hand, then use migrate.");
+	const dir = project.config.migrationsDir ?? "src/migrations";
+	const folderExists = await directoryExists(project.cwd, dir);
+	const first = (folderExists ? await directoryNames(project.cwd, dir) : []).filter((name) => name !== "index.ts" && name !== "index.js").length === 0;
+	console.log("\nPreflight");
+	if (first) {
+		info(`${dir} has no migrations yet, so this will be the project's initial migration: it creates every table the config defines.`);
+		if (!folderExists) info("The folder will be created. If the Payload config sets db.migrationDir elsewhere, set \"migrationsDir\" in package.json under \"sandpiper\" to match first.");
+		if (!await confirm("Continue and create the initial migration?", false)) cancel();
 	}
-	if (process.platform === "win32") {
-		const blocked = windowsBlockReason(input.argv, readDatabaseUrl(input.env));
-		if (blocked) {
-			ora().fail(redact(blocked, secrets));
-			return Promise.resolve(1);
-		}
+	const branch = currentBranch(project.cwd);
+	info(`Branch: ${branch ?? "unknown"}`);
+	let baseBranch = project.config.baseBranch;
+	try {
+		info(`Fetching ${project.config.remote}/${baseBranch ?? "staging"}...`);
+		const fetched = fetchBaseBranch(project.cwd, project.config.remote, project.config.baseBranch);
+		if (!fetched.ok) throw new Error(fetched.message);
+		baseBranch = fetched.branch;
+		const behind = commitsBehind(project.cwd, project.config.remote, baseBranch);
+		if (behind === null) throw new Error(`Could not compare with ${project.config.remote}/${baseBranch}.`);
+		if (behind > 0) halt(`This branch is ${behind} commit(s) behind ${project.config.remote}/${baseBranch}. Merge it in first so the latest snapshot in ${dir} is current; otherwise the new migration can repeat someone else's changes.`);
+		ok(`Up to date with ${project.config.remote}/${baseBranch}`);
+	} catch (error) {
+		if (error instanceof Error && error.name === "FlowStop") throw error;
+		warn(error instanceof Error ? error.message : `Could not compare with ${project.config.remote}/${baseBranch ?? "staging"}.`);
+		if (!await confirm("Continue without that check?", false)) cancel();
 	}
-	return new Promise((resolve) => {
-		let settled = false;
-		const finish = (code) => {
-			if (settled) return;
-			settled = true;
-			resolve(code);
-		};
-		let child;
-		try {
-			child = spawnCommand(input.argv, input.cwd, { ...input.env });
-		} catch (error) {
-			ora().fail(redact(error instanceof Error ? error.message : String(error), secrets));
-			finish(1);
-			return;
-		}
-		child.on("error", (error) => {
-			ora().fail(redact(error.message, secrets));
-			finish(1);
-		});
-		child.on("close", (code, signal) => {
-			if (settled) return;
-			if (signal) {
-				const status = exitCodeForSignal(signal);
-				ora().fail(`Command failed (exit ${status}).`);
-				finish(status);
-				return;
-			}
-			if (code === 0) {
-				ora().succeed(redact(input.successLine, secrets));
-				finish(0);
-				return;
-			}
-			const status = code ?? 1;
-			ora().fail(`Command failed (exit ${status}).`);
-			finish(status);
-		});
+	if (branch && [
+		baseBranch,
+		"main",
+		"master"
+	].includes(branch)) {
+		warn(`You are on ${branch}. Migrations normally go on the feature branch.`);
+		if (!await confirm("Continue anyway?", false)) cancel();
+	}
+	const dirty = migrationsDirty(project.cwd, dir);
+	if ("error" in dirty) halt(dirty.error);
+	if (dirty.dirty) halt(`${dir} already has uncommitted changes. Commit or discard them first.`);
+	for (const message of shellOverrideWarnings(project.config.dbEnvVar, project.config.schemaFile, process.env)) warn(message);
+	console.log("\nRegenerate types and import map");
+	const before = worktreeStatus(project.cwd);
+	if ("error" in before) halt(before.error);
+	const beforeSet = new Set(before);
+	await runGenerateStep(project, "generate:types", ["generate:types"], project.hasGenerateTypes);
+	await runGenerateStep(project, "generate:importmap", ["generate:importmap"], project.hasGenerateImportmap);
+	const after = worktreeStatus(project.cwd);
+	if ("error" in after) halt(after.error);
+	const generated = after.filter((line) => !beforeSet.has(line));
+	if (generated.length > 0) {
+		warn("Generated files changed. Commit them with the feature, not with the migration:");
+		for (const line of generated) info(line);
+	} else ok("Types and import map already up to date");
+	console.log(first ? "\nCreate the initial migration" : "\nCreate migration");
+	info(`Payload compares the config with the latest snapshot in ${dir}; no database is read.`);
+	const name = first ? await requiredName(await promptInput("Migration name:", "initial"), "initial") : await optionalName(await promptInput("Migration name (blank for a timestamp only):"));
+	let createdFolder = false;
+	if (!folderExists) {
+		await mkdir(join(project.cwd, dir), { recursive: true });
+		createdFolder = true;
+	}
+	const filesBefore = new Set(await directoryNames(project.cwd, dir));
+	const args = [
+		"migrate:create",
+		...name ? [name] : [],
+		"--skip-empty"
+	];
+	const code = await executeCommand({
+		cwd: project.cwd,
+		argv: invokePayload(project.packageManager, project.yarnMajor, project.payloadScript, args),
+		env: process.env,
+		announceSuccess: false
 	});
-}
-function spawnCommand(argv, cwd, env) {
-	const file = argv[0];
-	if (!file) throw new Error("No command to run.");
-	if (process.platform === "win32") {
-		const command = windowsCommandLine(argv, readDatabaseUrl(env));
-		return spawn(command, {
-			cwd,
-			env,
-			stdio: "inherit",
-			shell: true,
-			windowsHide: true
-		});
+	const created = (await directoryNames(project.cwd, dir).catch(() => [])).filter((file) => !filesBefore.has(file));
+	if (createdFolder && created.length === 0) await removeIfEmpty(project.cwd, dir);
+	if (code !== 0) halt("", code);
+	const sqlFiles = created.filter((file) => /\.(ts|js)$/.test(file) && !/^index\.(ts|js)$/.test(file));
+	if (sqlFiles.length === 0) {
+		ok("No schema changes detected. Nothing to do.");
+		return;
 	}
-	return spawn(file, argv.slice(1), {
-		cwd,
-		env,
-		stdio: "inherit",
-		shell: false
-	});
+	for (const file of sqlFiles) await reviewSqlFile(join(project.cwd, dir, file), `${dir}/${file}`);
+	await commitMigration(project, dir, created, { first });
 }
-function readDatabaseUrl(env) {
-	const value = env.DATABASE_URL;
-	if (typeof value !== "string" || value.length === 0) return void 0;
+async function runGenerateStep(project, script, payloadArgs, hasScript) {
+	const argv = hasScript ? invokeScript(project.packageManager, project.yarnMajor, script) : invokePayload(project.packageManager, project.yarnMajor, project.payloadScript, payloadArgs);
+	const code = await executeCommand({
+		cwd: project.cwd,
+		argv,
+		env: process.env,
+		announceSuccess: false
+	});
+	if (code !== 0) halt("", code);
+}
+async function commitMigration(project, dir, created, options) {
+	console.log("\nCommit");
+	const staged = stagedFiles(project.cwd);
+	if ("error" in staged) halt(staged.error);
+	if (staged.length > 0) {
+		warn("Other files are already staged; the migration must be its own commit.");
+		halt("Unstage them (git restore --staged <file>) and rerun, or commit manually.");
+	}
+	const paths = [
+		...created.map((file) => `${dir}/${file}`),
+		`${dir}/index.ts`,
+		`${dir}/index.js`
+	];
+	const unique = [...new Set(paths)];
+	const existing = [];
+	for (const file of unique) if (await fileExists(project.cwd, file)) existing.push(file);
+	if (existing.length === 0) halt("The migration files could not be found to commit.");
+	for (const file of existing) info(file);
+	if (!await confirm("Commit these files as their own commit?", true)) {
+		info("Skipped. Commit them yourself before applying anywhere.");
+		return;
+	}
+	const finalMessage = await promptInput("Commit message:", project.config.commitMessage) || project.config.commitMessage;
+	const added = runGit(project.cwd, [
+		"add",
+		"--",
+		...existing
+	]);
+	if (added.error || added.status !== 0) halt(added.stderr.trim() || added.error || "git add failed.");
+	const committed = runGit(project.cwd, [
+		"commit",
+		"--quiet",
+		"-m",
+		finalMessage
+	]);
+	if (committed.error || committed.status !== 0) halt(committed.stderr.trim() || committed.error || "git commit failed.");
+	ok(`Committed ${shortHead(project.cwd) ?? ""} ${finalMessage}`.trim());
+	if (await confirm("Push this branch now?", true)) {
+		const args = hasUpstream(project.cwd) ? ["push"] : [
+			"push",
+			"-u",
+			project.config.remote,
+			"HEAD"
+		];
+		if (gitInherit(project.cwd, args) === 0) ok("Pushed. CI will run every migration against a fresh database.");
+		else warn("Push failed. Push this branch before relying on CI.");
+	}
+	console.log("\nNext");
+	info("Wait for CI to pass, then run Sandpiper against staging (or your first non-production database) before merging.");
+	if (options.first) info("The initial migration creates every table, so it only applies cleanly to an empty database. A database that dev mode pushed to already has the tables, and apply refuses those.");
+}
+async function requiredName(value, fallback) {
+	return await optionalName(value || fallback) ?? fallback;
+}
+async function optionalName(value) {
+	if (!value) return null;
+	if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value)) halt("Migration names must be letters, numbers, underscores, or hyphens.");
 	return value;
 }
-function windowsBlockReason(argv, databaseUrl) {
-	if (databaseUrl !== void 0 && argv.some((arg) => arg.includes(databaseUrl)) && databaseUrl !== void 0 && hasCmdBreakout(databaseUrl)) return "The database URL contains characters that cannot be passed safely on Windows.";
-	if (argv.some((arg) => hasCmdBreakout(arg))) return "Command arguments contain characters that cannot be passed safely on Windows.";
-	return null;
-}
-function hasCmdBreakout(value) {
-	return value.includes("\"") || value.includes("\r") || value.includes("\n") || value.includes("\0");
-}
-function windowsCommandLine(argv, databaseUrl) {
-	return argv.map((arg) => quoteCmdArg(preferDatabaseUrl(arg, databaseUrl))).join(" ");
-}
-function preferDatabaseUrl(arg, databaseUrl) {
-	if (!databaseUrl || hasCmdBreakout(databaseUrl)) return arg;
-	if (arg === databaseUrl) return DATABASE_URL_REFERENCE;
-	const suffix = `=${databaseUrl}`;
-	if (arg.endsWith(suffix)) return `${arg.slice(0, -databaseUrl.length)}${DATABASE_URL_REFERENCE}`;
-	return arg;
-}
-function quoteCmdArg(arg) {
-	const sentinel = "\0";
-	return `"${arg.replaceAll(DATABASE_URL_REFERENCE, sentinel).replaceAll("\"", "\"\"").replaceAll("%", "\"^%\"").replaceAll(sentinel, DATABASE_URL_REFERENCE)}"`;
-}
-function exitCodeForSignal(signal) {
-	const numeric = constants.signals[signal];
-	if (typeof numeric !== "number") return 1;
-	return 128 + numeric;
-}
-function collectSecrets(env, argv) {
-	const secrets = [];
-	for (const key of SECRET_ENV_KEYS) {
-		const value = env[key];
-		if (typeof value === "string") pushSecret(secrets, value, true);
+async function directoryExists(cwd, dir) {
+	try {
+		return (await stat(join(cwd, dir))).isDirectory();
+	} catch {
+		return false;
 	}
-	for (const arg of argv) {
-		if (arg.includes("://")) pushSecret(secrets, arg, false);
-		const equals = arg.indexOf("=");
-		if (equals !== -1) pushSecret(secrets, arg.slice(equals + 1), false);
+}
+async function directoryNames(cwd, dir) {
+	return readdir(join(cwd, dir));
+}
+async function fileExists(cwd, file) {
+	try {
+		return (await stat(join(cwd, file))).isFile();
+	} catch {
+		return false;
 	}
-	secrets.sort((left, right) => right.length - left.length);
-	return secrets;
 }
-function pushSecret(secrets, value, trustedKey) {
-	if (value.length < 8) return;
-	if (!trustedKey && !value.includes("://")) return;
-	if (!secrets.includes(value)) secrets.push(value);
-}
-function redact(text, secrets) {
-	let redacted = text;
-	for (const secret of secrets) redacted = redacted.replaceAll(secret, "[redacted]");
-	return redacted;
+async function removeIfEmpty(cwd, dir) {
+	try {
+		if ((await readdir(join(cwd, dir))).length === 0) await rm(join(cwd, dir), { recursive: false });
+	} catch {}
 }
 // src/project.ts
-var ProjectError = class extends Error {
-	exitCode = 1;
-	constructor(message) {
-		super(message);
-		this.name = "ProjectError";
-	}
-};
+const PAYLOAD_ADAPTERS = [
+	"db-postgres",
+	"db-vercel-postgres",
+	"db-sqlite",
+	"db-d1-sqlite",
+	"db-mongodb"
+];
 const NPM_FALLBACK_WARNING = "No packageManager field or lockfile found. Using npm.";
 const TOOL_IDS = [
 	"prisma",
@@ -25454,6 +26327,7 @@ async function loadProject(cwd) {
 	const varlockInstalled = hasVarlock ? await isVarlockInstalled(root) : false;
 	if (hasVarlock && !varlockInstalled) throw notInstalled("varlock", packageManager.name, "node_modules/.bin/varlock");
 	const tools = TOOL_IDS.filter((tool) => detected.has(tool));
+	const adapters = PAYLOAD_ADAPTERS.filter((name) => dependencyNames.has(`@payloadcms/${name}`));
 	return {
 		cwd: root,
 		packageManager: packageManager.name,
@@ -25467,7 +26341,11 @@ async function loadProject(cwd) {
 		payloadScript: readScript(scripts, "payload"),
 		payloadVercelPostgres: dependencyNames.has("@payloadcms/db-vercel-postgres"),
 		supabasePackage,
-		supabaseConfig
+		supabaseConfig,
+		config: parseSandpiperConfig(manifest.sandpiper),
+		adapters,
+		hasGenerateTypes: readScript(scripts, "generate:types") !== null,
+		hasGenerateImportmap: readScript(scripts, "generate:importmap") !== null
 	};
 }
 async function readPackageJson(root) {
@@ -25476,7 +26354,7 @@ async function readPackageJson(root) {
 	try {
 		text = await readFile(path, "utf8");
 	} catch (error) {
-		if (isMissing(error)) throw new ProjectError("Current directory is not a Node.js project (no package.json).");
+		if (isMissing$1(error)) throw new ProjectError("Current directory is not a Node.js project (no package.json).");
 		throw new ProjectError(`Could not read package.json (${nodeErrorCode(error)}).`);
 	}
 	let parsed;
@@ -25485,7 +26363,7 @@ async function readPackageJson(root) {
 	} catch (error) {
 		throw new ProjectError(`Invalid package.json: ${errorDetail(error)}`);
 	}
-	if (!isRecord(parsed)) throw new ProjectError("Invalid package.json: expected an object.");
+	if (!isRecord$2(parsed)) throw new ProjectError("Invalid package.json: expected an object.");
 	return parsed;
 }
 async function resolvePackageManager(root, field) {
@@ -25574,7 +26452,7 @@ function declaredDependencyNames(manifest) {
 		"optionalDependencies"
 	]) {
 		const deps = manifest[field];
-		if (!isRecord(deps)) continue;
+		if (!isRecord$2(deps)) continue;
 		for (const name of Object.keys(deps)) names.add(name);
 	}
 	return names;
@@ -25585,7 +26463,7 @@ async function readPrismaMajor(root, packageManager) {
 	try {
 		text = await readFile(join(root, "node_modules", "prisma", "package.json"), "utf8");
 	} catch (error) {
-		if (isMissing(error)) throw notInstalled("prisma", packageManager, relativePath);
+		if (isMissing$1(error)) throw notInstalled("prisma", packageManager, relativePath);
 		throw new ProjectError(`Could not read ${relativePath} (${nodeErrorCode(error)}).`);
 	}
 	let parsed;
@@ -25594,7 +26472,7 @@ async function readPrismaMajor(root, packageManager) {
 	} catch (error) {
 		throw new ProjectError(`Could not read the installed Prisma version (${errorDetail(error)}).`);
 	}
-	if (!isRecord(parsed) || typeof parsed.version !== "string") throw new ProjectError("Could not read the installed Prisma version (node_modules/prisma/package.json has no version).");
+	if (!isRecord$2(parsed) || typeof parsed.version !== "string") throw new ProjectError("Could not read the installed Prisma version (node_modules/prisma/package.json has no version).");
 	const major = leadingMajor(parsed.version);
 	if (major === null) throw new ProjectError("Could not read the installed Prisma version (node_modules/prisma/package.json version is not usable).");
 	return major;
@@ -25648,24 +26526,24 @@ async function isFile(filePath) {
 	try {
 		return (await stat(filePath)).isFile();
 	} catch (error) {
-		if (isMissing(error)) return false;
+		if (isMissing$1(error)) return false;
 		throw new ProjectError(`Could not inspect the project (${nodeErrorCode(error)}).`);
 	}
 }
 function asRecord(value) {
-	return isRecord(value) ? value : null;
+	return isRecord$2(value) ? value : null;
 }
-function isRecord(value) {
+function isRecord$2(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function isMissing(error) {
+function isMissing$1(error) {
 	return isErrno(error, "ENOENT") || isErrno(error, "ENOTDIR");
 }
 function isErrno(error, code) {
-	return isRecord(error) && error.code === code;
+	return isRecord$2(error) && error.code === code;
 }
 function nodeErrorCode(error) {
-	if (isRecord(error) && typeof error.code === "string" && /^[A-Z0-9]+$/.test(error.code)) return error.code;
+	if (isRecord$2(error) && typeof error.code === "string" && /^[A-Z0-9]+$/.test(error.code)) return error.code;
 	return "unknown";
 }
 function errorDetail(error) {
@@ -25679,6 +26557,884 @@ function errorDetail(error) {
 	if (trimmed === "") return "invalid JSON";
 	return trimmed.length > 240 ? `${trimmed.slice(0, 240)}...` : trimmed;
 }
+// src/github.ts
+const PR_FIELDS = "number,url,state,mergeStateStatus,statusCheckRollup,headRefOid";
+function prProblems(pr) {
+	const problems = [];
+	if (pr.state !== "MERGED") problems.push(`PR #${pr.number} is ${String(pr.state ?? "unknown").toLowerCase()}, not merged`);
+	const checks = Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup : [];
+	if (checks.length === 0) problems.push(`PR #${pr.number} reports no status checks`);
+	const failing = checks.filter((check) => !checkPassed(check));
+	if (failing.length > 0) {
+		const names = failing.map((check) => {
+			return `${sanitizeDisplay(check.name ?? check.context ?? "unnamed", 80)} (${sanitizeDisplay(check.conclusion || check.state || check.status || "pending", 40).toLowerCase()})`;
+		});
+		problems.push(`checks not green: ${names.join(", ")}`);
+	}
+	return problems;
+}
+function fetchPullRequest(cwd, branch, fields = PR_FIELDS) {
+	if (branch === "HEAD" || !isSafeBranch(branch)) return { unavailable: `${branch} is not a branch with a pull request` };
+	if (!/^[A-Za-z0-9,]+$/.test(fields)) return { unavailable: "gh pr view was given an unexpected field list" };
+	const result = spawnSync("gh", [
+		"pr",
+		"view",
+		branch,
+		"--json",
+		fields
+	], {
+		cwd,
+		encoding: "utf8",
+		maxBuffer: 4194304,
+		timeout: 6e4,
+		stdio: [
+			"ignore",
+			"pipe",
+			"pipe"
+		]
+	});
+	if (result.error) return { unavailable: describeGhFailure(result.error, branch) };
+	if ((result.status ?? 1) !== 0) return { unavailable: describeGhFailure(result.stderr || result.stdout, branch) };
+	try {
+		const parsed = JSON.parse(result.stdout ?? "");
+		if (!isRecord$1(parsed) || typeof parsed.number !== "number") return { unavailable: `no pull request found for ${branch}` };
+		return { pr: parsed };
+	} catch {
+		return { unavailable: "gh pr view did not return JSON" };
+	}
+}
+function applyLogLine(input) {
+	const names = input.names === null ? "(unknown)" : input.names.length > 0 ? input.names.join(", ") : "(none)";
+	return [
+		"sandpiper apply",
+		input.when,
+		input.label,
+		publicHost(input.host),
+		input.outcome,
+		names,
+		input.user
+	].map((part) => sanitizeDisplay(part, 1500).replaceAll("|", "/")).join(" | ");
+}
+function recordApply(input) {
+	let line = "";
+	try {
+		line = applyLogLine({
+			when: (/* @__PURE__ */ new Date()).toISOString().replace(/\.\d+Z$/, "Z"),
+			label: input.label,
+			host: input.host,
+			outcome: input.outcome,
+			names: input.names,
+			user: gitIdentity(input.cwd)
+		});
+		console.log(line);
+		const branch = currentBranch(input.cwd);
+		let number = input.knownPr;
+		if (!number) {
+			if (!branch) {
+				console.log("Not recorded: this checkout is not on a branch. Paste the line above into the pull request.");
+				return;
+			}
+			const found = fetchPullRequest(input.cwd, branch, "number");
+			if (!found.pr) {
+				console.log(`Not recorded: ${found.unavailable ?? "no pull request"}. Paste the line above into the pull request.`);
+				return;
+			}
+			number = found.pr.number;
+		}
+		const comment = spawnSync("gh", [
+			"pr",
+			"comment",
+			String(number),
+			"--body",
+			`\`${line}\``
+		], {
+			cwd: input.cwd,
+			encoding: "utf8",
+			stdio: [
+				"ignore",
+				"pipe",
+				"pipe"
+			],
+			timeout: 6e4
+		});
+		if (comment.error || (comment.status ?? 1) !== 0) {
+			const reason = describeGhFailure(comment.error ?? comment.stderr, branch ?? "this branch", "gh pr comment");
+			console.log(`Could not comment on PR #${number}: ${reason}. Paste the line above into the pull request.`);
+			return;
+		}
+		console.log(`Recorded on PR #${number}.`);
+	} catch {
+		if (line) console.log("Could not record the apply. Paste the line above into the pull request.");
+	}
+}
+function checkPassed(check) {
+	if (kindName(check) === "StatusContext" || !Object.hasOwn(check, "conclusion")) return check.state === "SUCCESS";
+	return check.status === "COMPLETED" && [
+		"SUCCESS",
+		"NEUTRAL",
+		"SKIPPED"
+	].includes(check.conclusion ?? "");
+}
+function kindName(check) {
+	const value = check[`${"_".repeat(2)}typename`];
+	return typeof value === "string" ? value : void 0;
+}
+function describeGhFailure(error, branch, command = "gh pr view") {
+	if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return "the GitHub CLI (gh) is not installed, so the pull request cannot be checked";
+	const message = sanitizeDisplay(redactUrls(typeof error === "string" ? error : error instanceof Error ? error.message : typeof error === "object" && error !== null && "message" in error ? String(error.message) : String(error ?? "")), 180);
+	if (/no pull requests? found/i.test(message)) return `no pull request found for ${branch}`;
+	if (/auth|log ?in/i.test(message)) return `gh is not signed in (${message})`;
+	if (!message) return `${command} failed`;
+	return `${command} failed: ${message}`;
+}
+function isRecord$1(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+// src/migrations.ts
+const DEV_ROW = "dev";
+function defaultMigrationsDir(tool) {
+	switch (tool) {
+		case "payload": return "src/migrations";
+		case "prisma": return "prisma/migrations";
+		case "supabase": return "supabase/migrations";
+		case "drizzle": return null;
+		default: return assertNever(tool);
+	}
+}
+function migrationsDirFor(config, tool) {
+	if (config.migrationsDir) return config.migrationsDir;
+	if (!tool) return null;
+	return defaultMigrationsDir(tool);
+}
+function guardDirs(config, tool, tools) {
+	if (config.migrationsDir) return [config.migrationsDir];
+	if (tool) {
+		const dir = defaultMigrationsDir(tool);
+		return dir ? [dir] : [];
+	}
+	const dirs = [];
+	for (const candidate of tools) {
+		const dir = defaultMigrationsDir(candidate);
+		if (dir && !dirs.includes(dir)) dirs.push(dir);
+	}
+	return dirs;
+}
+function isDevRow(row) {
+	return row.name === DEV_ROW && Number(row.batch) === -1;
+}
+function payloadMigrationName(file) {
+	const base = file.split("/").pop() ?? file;
+	if (!/\.(ts|js)$/.test(base) || /^index\.(ts|js)$/.test(base)) return null;
+	return safeMigrationName(base.split(".")[0] ?? "");
+}
+function safeMigrationName(name) {
+	if (name.includes("://") || name.includes("@") || name.includes("..")) return null;
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,160}$/.test(name)) return null;
+	return name;
+}
+function idFromRepoPath(tool, migrationsDir, repoPath) {
+	const prefix = `${migrationsDir.replace(/\/$/g, "")}/`;
+	if (!repoPath.startsWith(prefix)) return null;
+	const rest = repoPath.slice(prefix.length);
+	if (!rest || rest.includes("..")) return null;
+	switch (tool) {
+		case "payload":
+			if (rest.includes("/")) return null;
+			return payloadMigrationName(rest);
+		case "prisma": {
+			const folder = rest.split("/")[0];
+			if (!folder || folder === "migration_lock.toml" || folder.startsWith(".")) return null;
+			return safeMigrationName(folder);
+		}
+		case "supabase": {
+			const base = rest.split("/")[0] ?? "";
+			const version = /^(\d{8,})/.exec(base)?.[1];
+			return version ? safeMigrationName(version) : null;
+		}
+		case "drizzle": return null;
+		default: return assertNever(tool);
+	}
+}
+async function listMigrationIds(cwd, dir, tool) {
+	const found = /* @__PURE__ */ new Map();
+	const root = join(cwd);
+	const absolute = join(cwd, dir);
+	if (!isInside(root, absolute)) throw new ProjectError(`${dir} is outside the project.`);
+	let entries;
+	try {
+		entries = await readdir(absolute);
+	} catch (error) {
+		if (isMissing(error)) return found;
+		throw new ProjectError(`Could not read ${dir}.`);
+	}
+	for (const entry of entries) {
+		if (entry.startsWith(".")) continue;
+		const repoPath = `${dir}/${entry}`;
+		if (tool === "prisma") {
+			try {
+				if (!(await stat(join(absolute, entry))).isDirectory()) continue;
+			} catch {
+				continue;
+			}
+			const name = safeMigrationName(entry);
+			if (name) found.set(name, `${dir}/${entry}/migration.sql`);
+			continue;
+		}
+		const name = idFromRepoPath(tool, dir, repoPath);
+		if (name) found.set(name, repoPath);
+	}
+	return found;
+}
+function namesFromAddedFiles(tool, migrationsDir, files) {
+	const names = /* @__PURE__ */ new Set();
+	for (const file of files) {
+		const name = idFromRepoPath(tool, migrationsDir, file.replaceAll("\\", "/"));
+		if (name) names.add(name);
+	}
+	return [...names].toSorted();
+}
+function parsePayloadStatus(text) {
+	const plain = stripAnsi(text);
+	let header;
+	const rows = [];
+	for (const line of plain.split(/\r?\n/)) {
+		if (!line.includes("│")) continue;
+		const cells = line.split("│").slice(1, -1).map((cell) => cell.trim());
+		if (!header) {
+			if (cells.includes("Name") && cells.includes("Ran")) header = cells;
+			continue;
+		}
+		if (cells.length !== header.length) continue;
+		const record = {};
+		header.forEach((key, index) => {
+			record[key] = cells[index] ?? "";
+		});
+		const name = safeMigrationName(record.Name ?? "");
+		if (!name) continue;
+		const batch = record.Batch ? Number(record.Batch) : null;
+		rows.push({
+			name,
+			batch: Number.isFinite(batch) ? batch : null,
+			ran: record.Ran === "Yes"
+		});
+	}
+	if (header) return rows;
+	if (/No migrations found/i.test(plain) || /No pending migrations/i.test(plain)) return [];
+	return null;
+}
+function parsePrismaStatus(text) {
+	const plain = stripAnsi(text);
+	const pending = sectionNames(plain, [
+		/following migrations? have not yet been applied:/i,
+		/the following migration\(s\) have not yet been applied:/i,
+		/the migrations have not yet been applied:/i,
+		/pending migrations:/i
+	]);
+	const unknown = sectionNames(plain, [/missing from the local migrations directory:?/i, /applied to the database but missing[^:\n]*:/i]);
+	const upToDate = /database schema is up to date/i.test(plain) || /your database is now in sync/i.test(plain) || /database is up to date/i.test(plain) || /no pending migrations/i.test(plain) || /no migration found/i.test(plain);
+	if (pending === null && unknown === null && !upToDate) return null;
+	return {
+		pending: pending ?? [],
+		unknown: unknown ?? []
+	};
+}
+function parseSupabaseStatus(text) {
+	const plain = stripAnsi(text);
+	let localIndex = -1;
+	let remoteIndex = -1;
+	const pending = [];
+	const unknown = [];
+	let sawHeader = false;
+	for (const line of plain.split(/\r?\n/)) {
+		const cells = tableCells(line);
+		if (!cells) continue;
+		if (!sawHeader) {
+			localIndex = cells.findIndex((cell) => /^local$/i.test(cell));
+			remoteIndex = cells.findIndex((cell) => /^remote$/i.test(cell));
+			if (localIndex >= 0 && remoteIndex >= 0) sawHeader = true;
+			continue;
+		}
+		const local = versionId(cells[localIndex] ?? "");
+		const remote = versionId(cells[remoteIndex] ?? "");
+		if (local && !remote) pending.push(local);
+		if (remote && !local) unknown.push(remote);
+	}
+	if (!sawHeader) return null;
+	return {
+		pending,
+		unknown
+	};
+}
+function pendingFromRows(repo, rows) {
+	const ran = new Set(rows.filter((row) => !isDevRow(row)).map((row) => row.name));
+	return repo.filter((name) => !ran.has(name));
+}
+function unknownFromRows(repo, rows) {
+	const repoSet = new Set(repo);
+	const names = rows.filter((row) => !isDevRow(row) && !repoSet.has(row.name)).map((row) => safeMigrationName(row.name) ?? "(unreadable name)");
+	return [...new Set(names)].toSorted();
+}
+function sectionNames(text, headers) {
+	const lines = text.split(/\r?\n/);
+	for (let index = 0; index < lines.length; index += 1) {
+		const line = lines[index] ?? "";
+		if (!headers.some((pattern) => pattern.test(line))) continue;
+		const names = [];
+		const sameLine = line.split(":").slice(1).join(":");
+		for (const part of sameLine.split(/[\s,]+/)) {
+			const name = migrationToken(part);
+			if (name) names.push(name);
+		}
+		for (let next = index + 1; next < lines.length; next += 1) {
+			const value = (lines[next] ?? "").trim();
+			if (!value) {
+				if (names.length > 0) break;
+				continue;
+			}
+			const name = migrationToken(value);
+			if (!name) break;
+			names.push(name);
+		}
+		return names;
+	}
+	return null;
+}
+function migrationToken(value) {
+	return safeMigrationName(value.trim().replace(/^[-*]\s+/, ""));
+}
+function tableCells(line) {
+	if (!/[|│]/.test(line)) return null;
+	if (/^[\s|│+-]*$/.test(line)) return null;
+	const parts = line.split(/[|│]/).map((cell) => cell.trim());
+	const boxed = /^\s*[|│]/.test(line) && /[|│]\s*$/.test(line);
+	if (boxed && parts[0] === "") parts.shift();
+	if (boxed && parts[parts.length - 1] === "") parts.pop();
+	return parts;
+}
+function versionId(cell) {
+	if (!cell || cell === "-" || /^n\/?a$/i.test(cell)) return null;
+	const digits = /^(\d{8,})/.exec(cell)?.[1];
+	if (digits) return safeMigrationName(digits);
+	return safeMigrationName(cell);
+}
+function isMissing(error) {
+	return typeof error === "object" && error !== null && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
+}
+function assertNever(value) {
+	throw new Error(`Unexpected value: ${String(value)}`);
+}
+// src/payload-rows.ts
+const ROWS_MARKER = "@@sandpiper-rows@@";
+const ROWS_SCRIPT = `// Written by sandpiper and deleted after it runs. Read-only.
+process.env.PAYLOAD_MIGRATING = 'true'
+const report = (result) =>
+  new Promise((resolve) =>
+    process.stdout.write(${JSON.stringify(ROWS_MARKER)} + JSON.stringify(result) + '\\n', resolve),
+  )
+try {
+  const { pathToFileURL } = await import('node:url')
+  const { default: payload } = await import('payload')
+  const { findConfig } = await import('payload/node')
+  const loaded = await import(pathToFileURL(findConfig()).href)
+  const config = await (loaded.default ?? loaded)
+  await payload.init({ config, disableOnInit: true })
+  let result
+  try {
+    const { docs } = await payload.find({
+      collection: 'payload-migrations',
+      depth: 0,
+      limit: 0,
+      pagination: false,
+    })
+    result = { rows: docs.map((doc) => ({ name: doc.name, batch: doc.batch })) }
+  } catch (error) {
+    const text = String(error?.message) + ' ' + String(error?.cause?.message ?? '')
+    if (!/does not exist|no such table/i.test(text)) throw error
+    result = { rows: [], missingTable: true }
+  }
+  await report(result)
+} catch (error) {
+  await report({ error: String(error?.message ?? error).split('\\n')[0] })
+}
+`;
+async function readMigrationRows(input) {
+	const directory = join(input.cwd, "node_modules", ".cache", "sandpiper");
+	const fileName = `migration-rows-${process.pid}-${randomBytes(8).toString("hex")}.mjs`;
+	const file = join(directory, fileName);
+	try {
+		await mkdir(directory, { recursive: true });
+		await writeFile(file, ROWS_SCRIPT, {
+			encoding: "utf8",
+			mode: 384,
+			flag: "wx"
+		});
+	} catch {
+		return {
+			ok: false,
+			error: "could not write the read-only migration query"
+		};
+	}
+	try {
+		const relative = `node_modules/.cache/sandpiper/${fileName}`;
+		const result = await streamCommand({
+			cwd: input.cwd,
+			argv: [...input.argv, relative],
+			env: {
+				...input.env,
+				PAYLOAD_MIGRATING: "true"
+			},
+			echo: false
+		});
+		const line = stripAnsi(result.output).split(/\r?\n/).find((text) => text.includes(ROWS_MARKER));
+		if (!line) return {
+			ok: false,
+			error: result.status === 0 ? "the query script printed nothing" : "payload run failed"
+		};
+		const parsed = JSON.parse(line.slice(line.indexOf(ROWS_MARKER) + 18));
+		if (!isRecord(parsed)) return {
+			ok: false,
+			error: "the query script returned an unexpected result"
+		};
+		if (typeof parsed.error === "string") return {
+			ok: false,
+			error: sanitizeDisplay(redactUrls(parsed.error), 240)
+		};
+		return {
+			ok: true,
+			rows: Array.isArray(parsed.rows) ? parsed.rows.flatMap(readRow) : [],
+			missingTable: parsed.missingTable === true
+		};
+	} catch {
+		return {
+			ok: false,
+			error: "the query script returned an unexpected result"
+		};
+	} finally {
+		await rm(file, { force: true });
+	}
+}
+function readRow(value) {
+	if (!isRecord(value) || typeof value.name !== "string") return [];
+	const batch = typeof value.batch === "number" ? value.batch : null;
+	return [{
+		name: value.name,
+		batch
+	}];
+}
+function isRecord(value) {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+// src/remote.ts
+async function showStatus(input) {
+	info(`Resolving ${input.target.key} only.`);
+	const resolved = await resolveTarget(input.target, input.project.config.schemaFile);
+	for (const message of resolved.warnings) warn(message);
+	const pooled = poolerWarning(resolved.url);
+	if (pooled) warn(pooled);
+	printConnection(input.project.config.dbEnvVar, resolved.masked, input.target.key);
+	const env = commandEnv(input.project, input.tool, resolved.url, resolved.extras, !input.project.script);
+	const built = buildCommand({
+		packageManager: input.project.packageManager,
+		yarnMajor: input.project.yarnMajor,
+		script: input.project.script,
+		tool: commandTool(input.project, input.tool),
+		prismaMajor: input.project.prismaMajor,
+		hasVarlock: input.project.hasVarlock,
+		payloadScript: input.project.payloadScript,
+		payloadVercelPostgres: input.project.payloadVercelPostgres,
+		supabasePackage: input.project.supabasePackage,
+		action: "status",
+		url: resolved.url
+	});
+	for (const message of built.warnings) warn(message);
+	const ran = await streamCommand({
+		cwd: input.project.cwd,
+		argv: built.argv,
+		env,
+		echo: true
+	});
+	if (ran.status === 0) ok("Status completed.");
+	else ora().fail(`Command failed (exit ${ran.status}).`);
+	if (!input.project.script && input.tool === "payload") await reportPayloadRows(input.project, input.target, env);
+	else if (!input.project.script && (input.tool === "prisma" || input.tool === "supabase")) reportTextDrift(input.tool, input.target.label, ran.output, ran.truncated);
+	console.log(`That was ${input.target.label} at ${resolved.masked}.`);
+	process.exitCode = ran.status;
+}
+async function applyMigrations(input) {
+	const gate = input.target.requiresMerge ? await mergeGate(input.project.cwd, input.target.label) : null;
+	let baseBranch = null;
+	if (input.tool === "payload" || input.tool === "prisma" || input.tool === "supabase") {
+		const fetched = fetchBaseBranch(input.project.cwd, input.project.config.remote, input.project.config.baseBranch);
+		if (fetched.ok) baseBranch = fetched.branch;
+		else warn(`${fetched.message} Pending migrations cannot be matched to this branch.`);
+	}
+	info(`Resolving ${input.target.key} only.`);
+	const resolved = await resolveTarget(input.target, input.project.config.schemaFile);
+	for (const message of resolved.warnings) warn(message);
+	const pooled = poolerWarning(resolved.url);
+	if (pooled) warn(pooled);
+	printConnection(input.project.config.dbEnvVar, resolved.masked, input.target.key);
+	const env = commandEnv(input.project, input.tool, resolved.url, resolved.extras, true);
+	let pending = null;
+	if (input.tool === "payload" || input.tool === "prisma" || input.tool === "supabase") {
+		pending = await pendingMigrations({
+			project: input.project,
+			tool: input.tool,
+			target: input.target,
+			url: resolved.url,
+			env,
+			baseBranch,
+			gate
+		});
+		if (pending === null) {
+			process.exitCode = 0;
+			return;
+		}
+	} else if (input.tool === "drizzle") info("Drizzle has no pending-migration list, so that check is skipped.");
+	else if (input.project.script) warn("A migrate script is set and Sandpiper cannot tell which tool owns it, so pending migrations will not be checked before it runs.");
+	if (isProductionLabel(input.target.label)) {
+		if (!await confirm("Apply migrations to production?", false)) cancel();
+	}
+	if (await promptInput(`Take a backup or snapshot first if this database matters. Type ${input.target.label} to apply migrations (anything else cancels):`) !== input.target.label) cancel();
+	const migrateEnv = commandEnv(input.project, input.tool, resolved.url, resolved.extras, !input.project.script);
+	const built = buildCommand({
+		packageManager: input.project.packageManager,
+		yarnMajor: input.project.yarnMajor,
+		script: input.project.script,
+		tool: commandTool(input.project, input.tool),
+		prismaMajor: input.project.prismaMajor,
+		hasVarlock: input.project.hasVarlock,
+		payloadScript: input.project.payloadScript,
+		payloadVercelPostgres: input.project.payloadVercelPostgres,
+		supabasePackage: input.project.supabasePackage,
+		action: "migrate",
+		url: resolved.url
+	});
+	for (const message of built.warnings) warn(message);
+	const code = await executeCommand({
+		cwd: input.project.cwd,
+		argv: built.argv,
+		env: migrateEnv,
+		successLine: "Migrations completed."
+	});
+	recordApply({
+		cwd: input.project.cwd,
+		host: resolved.masked,
+		label: input.target.label,
+		outcome: code === 0 ? "applied" : "failed",
+		names: pending,
+		knownPr: gate?.pr?.number ?? null
+	});
+	if (code !== 0) {
+		process.exitCode = code;
+		return;
+	}
+	if (!input.tool) info("Sandpiper did not run status again because this migrate script is not tied to one tool.");
+	else {
+		console.log("\nStatus after applying");
+		const statusEnv = commandEnv(input.project, input.tool, resolved.url, resolved.extras, true);
+		const status = buildCommand({
+			packageManager: input.project.packageManager,
+			yarnMajor: input.project.yarnMajor,
+			script: null,
+			tool: input.tool,
+			prismaMajor: input.project.prismaMajor,
+			hasVarlock: input.project.hasVarlock,
+			payloadScript: input.project.payloadScript,
+			payloadVercelPostgres: input.project.payloadVercelPostgres,
+			supabasePackage: input.project.supabasePackage,
+			action: "status",
+			url: resolved.url
+		});
+		for (const message of status.warnings) warn(message);
+		const again = await streamCommand({
+			cwd: input.project.cwd,
+			argv: status.argv,
+			env: statusEnv,
+			echo: true
+		});
+		if (again.status !== 0) warn(`Status after applying failed (exit ${again.status}).`);
+	}
+	process.exitCode = 0;
+}
+async function refuseDirtyTree(project, tool) {
+	const dirs = guardDirs(project.config, tool, project.tools);
+	if (!project.config.migrationsDir && (tool === "drizzle" || tool === null && project.tools.includes("drizzle"))) warn("Sandpiper does not know this migrations folder. Drizzle keeps it in drizzle.config, which is not loaded. Set sandpiper.migrationsDir to check that the folder is committed.");
+	if (dirs.length === 0) return;
+	for (const dir of dirs) {
+		const dirty = migrationsDirty(project.cwd, dir);
+		if ("error" in dirty) halt(dirty.error);
+		if (dirty.dirty) halt(`${dir} has uncommitted changes. Only apply migrations that are committed, or the database will record migrations the repo does not have.`);
+		const pushed = unpushedState(project.cwd, dir);
+		if (pushed === "no-upstream") warn(`This branch has no upstream, so migrations in ${dir} may not be on the remote yet.`);
+		else if (pushed === "unpushed") warn(`Some migrations in ${dir} are committed but not pushed.`);
+	}
+	ok(dirs.length === 1 ? `${dirs[0]} is committed.` : "The migrations folders are committed.");
+}
+async function pendingMigrations(input) {
+	const dir = migrationsDirFor(input.project.config, input.tool);
+	if (!dir) halt("Sandpiper does not know which migrations folder to read.");
+	if (input.tool === "payload") return payloadPending(input, dir);
+	return textPending({
+		...input,
+		tool: input.tool
+	}, dir);
+}
+async function payloadPending(input, dir) {
+	const built = statusCommand(input.project, "payload", input.url);
+	for (const message of built.warnings) warn(message);
+	const ran = await streamCommand({
+		cwd: input.project.cwd,
+		argv: built.argv,
+		env: input.env,
+		echo: true
+	});
+	if (ran.status > 128) halt("", ran.status);
+	const statusRows = ran.truncated ? null : parsePayloadStatus(ran.output);
+	if (!statusRows) warn("Could not read the migrate:status table; working from the database rows.");
+	const repo = await listMigrationIds(input.project.cwd, dir, "payload");
+	const db = await readMigrationRows({
+		cwd: input.project.cwd,
+		argv: invokePayload(input.project.packageManager, input.project.yarnMajor, input.project.payloadScript, ["run"]),
+		env: input.env
+	});
+	if (db.ok && db.rows.some((row) => isDevRow(row))) halt(pushManagedMessage(input.target));
+	if (db.ok && db.missingTable) info("No payload_migrations table yet: nothing has been applied here.");
+	if (!db.ok) warn(`Could not read payload_migrations directly: ${db.error}`);
+	const pending = statusRows ? statusRows.filter((row) => !row.ran).map((row) => row.name) : db.ok ? pendingFromRows([...repo.keys()], db.rows) : null;
+	if (!pending) halt("Could not tell which migrations are pending: neither migrate:status nor the database rows could be read. Nothing was applied.");
+	const unknown = db.ok ? unknownFromRows([...repo.keys()], db.rows) : null;
+	const branch = branchMigrations(input.project, "payload", dir, input.baseBranch);
+	printPending(input.target.label, pending, branch);
+	if (unknown && unknown.length > 0) {
+		printNames(`${input.target.label} has run migrations this checkout does not have`, unknown);
+		halt(`${input.target.label} records migrations that are not in ${dir}. They usually come from another branch that was applied before it merged. Merge that work into this branch, then rerun. Nothing was applied.`);
+	}
+	if (!db.ok) {
+		warn(`Without the database rows, Sandpiper cannot check whether ${input.target.label} is managed by dev push or has migrations this checkout lacks.`);
+		if (!await typeToContinue(PHRASES.unchecked)) cancel("Cancelled. Nothing was applied.");
+	}
+	if (pending.length === 0) {
+		ok(`${input.target.label} is up to date. Nothing to apply.`);
+		return null;
+	}
+	await confirmUnmerged(input.project, input.gate, input.baseBranch, "payload", dir, pending, input.target.label);
+	await confirmOthers(pending, branch, input.target.label);
+	return pending;
+}
+async function textPending(input, dir) {
+	const built = statusCommand(input.project, input.tool, input.url);
+	for (const message of built.warnings) warn(message);
+	const ran = await streamCommand({
+		cwd: input.project.cwd,
+		argv: built.argv,
+		env: input.env,
+		echo: true
+	});
+	if (ran.status > 128) halt("", ran.status);
+	const parsed = ran.truncated ? null : input.tool === "prisma" ? parsePrismaStatus(ran.output) : parseSupabaseStatus(ran.output);
+	if (!parsed) halt("Could not read migration status, so nothing was applied.");
+	const branch = branchMigrations(input.project, input.tool, dir, input.baseBranch);
+	printPending(input.target.label, parsed.pending, branch);
+	if (parsed.unknown.length > 0) {
+		printNames(`${input.target.label} has run migrations this checkout does not have`, parsed.unknown);
+		halt(`${input.target.label} records migrations that are not in this checkout. They usually come from another branch that was applied before it merged. Merge that work into this branch, then rerun. Nothing was applied.`);
+	}
+	if (parsed.pending.length === 0) {
+		ok(`${input.target.label} is up to date. Nothing to apply.`);
+		return null;
+	}
+	await confirmUnmerged(input.project, input.gate, input.baseBranch, input.tool, dir, parsed.pending, input.target.label);
+	await confirmOthers(parsed.pending, branch, input.target.label);
+	return parsed.pending;
+}
+function branchMigrations(project, tool, dir, baseBranch) {
+	const baseRef = baseBranch ? `${project.config.remote}/${baseBranch}` : null;
+	if (!baseBranch || !baseRef) return {
+		names: null,
+		reason: "the base branch could not be fetched",
+		base: null
+	};
+	const branch = currentBranch(project.cwd);
+	if (!branch) return {
+		names: null,
+		reason: "the current branch could not be read",
+		base: baseRef
+	};
+	if (branch === baseBranch || branch === "main" || branch === "master" || branch === "HEAD") return {
+		names: null,
+		reason: `you are on ${branch}, not a feature branch`,
+		base: baseRef
+	};
+	const sha = mergeBase(project.cwd, project.config.remote, baseBranch);
+	if (!sha) return {
+		names: null,
+		reason: `no common history with ${baseRef}`,
+		base: baseRef
+	};
+	const files = addedFiles(project.cwd, sha, dir);
+	if (!files) return {
+		names: null,
+		reason: `no common history with ${baseRef}`,
+		base: baseRef
+	};
+	return {
+		names: namesFromAddedFiles(tool, dir, files),
+		reason: null,
+		base: baseRef
+	};
+}
+async function confirmUnmerged(project, gate, baseBranch, tool, dir, pending, label) {
+	if (!gate || gate.overridden || !gate.pr) return;
+	const refs = [];
+	if (gate.pr.headRefOid && /^[0-9a-f]{40}$/i.test(gate.pr.headRefOid) && hasCommit(project.cwd, gate.pr.headRefOid)) refs.push(gate.pr.headRefOid);
+	const baseRef = baseBranch ? `${project.config.remote}/${baseBranch}` : null;
+	if (baseRef && hasCommit(project.cwd, baseRef)) refs.push(baseRef);
+	const files = refs.length === 0 ? null : await listMigrationIds(project.cwd, dir, tool);
+	const extra = files === null ? [...pending] : pending.filter((name) => {
+		const file = files.get(name);
+		if (!file) return true;
+		return !refs.some((ref) => commitHasPath(project.cwd, ref, file));
+	});
+	if (extra.length === 0) return;
+	printNames("Pending but not in the merged pull request", extra);
+	warn(files === null ? `Sandpiper could not read the merged commit for PR #${gate.pr.number}, so these have not been shown to be in that pull request.` : `These were added after PR #${gate.pr.number} merged, so they have not been reviewed or run by CI.`);
+	if (!await typeToContinue(PHRASES.mergeGate)) cancel(`Cancelled. Nothing was applied to ${label}.`);
+}
+async function confirmOthers(pending, branch, label) {
+	const known = branch.names !== null;
+	const others = known ? pending.filter((name) => !branch.names?.includes(name)) : [...pending];
+	if (others.length === 0) return;
+	warn(known ? `${others.length} pending migration(s) are not from this branch. Another branch's migrations have not been applied to ${label} yet; applying now runs them too.` : `Can't tell which pending migrations belong to this branch (${branch.reason}). Applying runs all ${others.length}.`);
+	if (!await typeToContinue(PHRASES.others)) cancel("Cancelled. Nothing was applied.");
+}
+function printPending(label, pending, branch) {
+	const branchSet = new Set(branch.names ?? []);
+	printNames(`Pending on ${label}`, pending, (name) => {
+		if (!branch.names) return "";
+		return branchSet.has(name) ? "this branch" : "not from this branch";
+	});
+	if (branch.names && branch.base) {
+		const pendingSet = new Set(pending);
+		printNames(`Added by this branch vs ${branch.base}`, branch.names, (name) => pendingSet.has(name) ? "pending" : "already applied");
+	} else info(`Added by this branch: unknown, ${branch.reason ?? "the branch set could not be computed"}`);
+}
+function printNames(title, names, note) {
+	console.log(`${title} (${names.length})`);
+	if (names.length === 0) {
+		info("none");
+		return;
+	}
+	for (const name of names) {
+		const extra = note?.(name);
+		info(extra ? `${name}  ${extra}` : name);
+	}
+}
+async function mergeGate(cwd, label) {
+	console.log(`\n${label} requires a merged pull request`);
+	const branch = currentBranch(cwd);
+	const found = branch ? fetchPullRequest(cwd, branch) : { unavailable: "this checkout is not on a branch" };
+	const pr = found.pr ?? null;
+	const problems = pr ? prProblems(pr) : [found.unavailable ?? "no pull request"];
+	if (pr && problems.length === 0) {
+		info(`PR #${pr.number}${pr.url ? ` ${pr.url}` : ""}`);
+		ok(`PR #${pr.number} is merged and its checks passed`);
+		return {
+			pr,
+			overridden: false
+		};
+	}
+	if (pr) {
+		info(`PR #${pr.number}${pr.url ? ` ${pr.url}` : ""}`);
+		info(`State ${pr.state ?? "unknown"}, merge state ${pr.mergeStateStatus ?? "unknown"}, ${Array.isArray(pr.statusCheckRollup) ? pr.statusCheckRollup.length : 0} check(s)`);
+	}
+	for (const problem of problems) warn(problem);
+	info(`${label} only takes migrations from a merged pull request with green checks. Run this from the pull request's branch after it merges.`);
+	if (!await typeToContinue(PHRASES.mergeGate)) cancel(`Cancelled. Nothing was applied to ${label}.`);
+	warn(`Merge check skipped for ${label}.`);
+	return {
+		pr,
+		overridden: true
+	};
+}
+async function reportPayloadRows(project, target, env) {
+	const dir = migrationsDirFor(project.config, "payload");
+	if (!dir) return;
+	const repo = await listMigrationIds(project.cwd, dir, "payload");
+	const db = await readMigrationRows({
+		cwd: project.cwd,
+		argv: invokePayload(project.packageManager, project.yarnMajor, project.payloadScript, ["run"]),
+		env
+	});
+	if (!db.ok) {
+		warn(`Could not read payload_migrations directly: ${db.error}`);
+		return;
+	}
+	if (db.rows.some((row) => isDevRow(row))) {
+		warn(pushManagedMessage(target));
+		return;
+	}
+	if (db.missingTable) {
+		info("No payload_migrations table yet: nothing has been applied here.");
+		return;
+	}
+	const unknown = unknownFromRows([...repo.keys()], db.rows);
+	if (unknown.length > 0) {
+		warn(`${target.label} has run migrations this checkout does not have:`);
+		for (const name of unknown) info(name);
+	}
+}
+function reportTextDrift(tool, label, output, truncated) {
+	if (truncated) {
+		warn("Status output was too large to check for migrations this checkout does not have.");
+		return;
+	}
+	const parsed = tool === "prisma" ? parsePrismaStatus(output) : parseSupabaseStatus(output);
+	if (!parsed) return;
+	if (parsed.unknown.length === 0) return;
+	warn(`${label} has run migrations this checkout does not have:`);
+	for (const name of parsed.unknown) info(name);
+}
+function statusCommand(project, tool, url) {
+	return buildCommand({
+		packageManager: project.packageManager,
+		yarnMajor: project.yarnMajor,
+		script: null,
+		tool,
+		prismaMajor: project.prismaMajor,
+		hasVarlock: project.hasVarlock,
+		payloadScript: project.payloadScript,
+		payloadVercelPostgres: project.payloadVercelPostgres,
+		supabasePackage: project.supabasePackage,
+		action: "status",
+		url
+	});
+}
+function commandTool(project, selected) {
+	if (!project.script) return selected;
+	if (project.tools.includes("supabase")) return "supabase";
+	return null;
+}
+function commandEnv(project, tool, url, extras, payloadDefault) {
+	const env = {
+		...process.env,
+		DATABASE_URL: url
+	};
+	if (project.config.dbEnvVar !== "DATABASE_URL") env[project.config.dbEnvVar] = url;
+	for (const [key, value] of Object.entries(extras)) env[key] = value;
+	if (payloadDefault && tool === "payload") {
+		env.DATABASE_URI = url;
+		if (project.payloadVercelPostgres) env.POSTGRES_URL = url;
+	}
+	return env;
+}
+function printConnection(dbEnvVar, masked, key) {
+	ora().info(`${dbEnvVar} = ${masked} (from ${key})`);
+	console.log("  Set on the command only. It overrides the schema value for this run.");
+}
+function pushManagedMessage(target) {
+	return `${target.label} has a "dev" row with batch -1 in payload_migrations. Payload's dev mode pushed its schema straight into this database, so it is managed by push, not migrations. The first migration would collide with tables that already exist. Check that ${target.key} points at the database you meant.`;
+}
 // src/run.ts
 const NO_COMMAND = "No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.";
 const TERMINAL_REQUIRED = "Run sandpiper in a terminal.";
@@ -25687,10 +27443,6 @@ const TOOL_LABELS = {
 	drizzle: "Drizzle",
 	payload: "Payload",
 	supabase: "Supabase CLI"
-};
-const ENVIRONMENT_LABELS = {
-	staging: "Staging",
-	production: "Production"
 };
 async function run() {
 	try {
@@ -25701,142 +27453,113 @@ async function run() {
 			fail(error.message, error.exitCode);
 			return;
 		}
+		if (error instanceof FlowStop) {
+			if (!error.message) {
+				process.exitCode = error.exitCode;
+				return;
+			}
+			if (error.exitCode === 0) console.log(error.message);
+			else fail(error.message, error.exitCode);
+			return;
+		}
 		throw error;
 	}
 }
 async function runFlow() {
 	const project = await loadProject(process.cwd());
-	warn(project.packageManagerWarning);
+	if (project.packageManagerWarning) warn(project.packageManagerWarning);
 	if (!project.script && project.tools.length === 0) {
 		fail(NO_COMMAND);
 		return;
-	}
-	const resolved = await resolveEnvironments({
-		cwd: project.cwd,
-		hasVarlock: project.hasVarlock,
-		packageManager: project.packageManager,
-		yarnMajor: project.yarnMajor,
-		env: process.env
-	});
-	for (const message of resolved.warnings) warn(message);
-	let tool = null;
-	if (!project.script && project.tools.length === 1) {
-		const only = project.tools[0];
-		if (!only) {
-			fail(NO_COMMAND);
-			return;
-		}
-		tool = only;
-		warn(defaultCommandWarning(tool));
 	}
 	if (!process.stdin.isTTY || !process.stdout.isTTY) {
 		fail(TERMINAL_REQUIRED);
 		return;
 	}
-	if (!project.script && tool === null) {
-		tool = await promptForTool(project.tools);
-		warn(defaultCommandWarning(tool));
-	}
 	const action = await promptForAction();
-	const environment = await promptForEnvironment(resolved.environments);
-	if (action === "migrate" && environment.name === "production") {
-		if (!await confirmProduction()) {
-			console.log("Cancelled.");
-			process.exitCode = 0;
-			return;
-		}
+	if (action === "generate") {
+		await generate(project);
+		return;
 	}
-	const selectedTool = toolForCommand(project, tool);
-	const built = buildCommand({
-		packageManager: project.packageManager,
-		yarnMajor: project.yarnMajor,
-		script: project.script,
-		tool: selectedTool,
-		prismaMajor: project.prismaMajor,
-		hasVarlock: project.hasVarlock,
-		payloadScript: project.payloadScript,
-		payloadVercelPostgres: project.payloadVercelPostgres,
-		supabasePackage: project.supabasePackage,
-		action,
-		url: environment.url
+	const tool = await selectTool(project);
+	if (action === "migrate") await refuseDirtyTree(project, effectiveTool(project, tool));
+	for (const message of shellOverrideWarnings(project.config.dbEnvVar, project.config.schemaFile, process.env)) warn(message);
+	if (project.adapters.length === 1 && project.adapters[0] === "db-d1-sqlite") {
+		warn("Cloudflare D1 is reached through a Worker binding, not a connection URI. Apply D1 migrations with wrangler or your deploy pipeline instead.");
+		if (!await confirm("Continue anyway?", false)) cancel();
+	}
+	const schemaText = await readSchemaFile(project.cwd, project.config.schemaFile);
+	const discovered = discoverTargets({
+		config: project.config,
+		schemaText,
+		env: process.env
 	});
-	for (const message of built.warnings) warn(message);
-	const code = await executeCommand({
-		cwd: project.cwd,
-		argv: built.argv,
-		env: childEnv(project, tool, environment.url),
-		successLine: action === "status" ? "Status completed." : "Migrations completed."
+	for (const message of discovered.warnings) warn(message);
+	if (discovered.targets.length === 0) halt(missingTargetsMessage(project.config));
+	const target = await promptForTarget(discovered.targets);
+	if (target.sensitive === false) warn(`${target.key} is not marked @sensitive in ${project.config.schemaFile}, so varlock will not redact it in logs. Add "# @sensitive" above it.`);
+	const selected = effectiveTool(project, tool);
+	if (action === "status") {
+		await showStatus({
+			project,
+			tool: selected,
+			target
+		});
+		return;
+	}
+	await applyMigrations({
+		project,
+		tool: selected,
+		target
 	});
-	process.exitCode = code;
 }
-function toolForCommand(project, selected) {
+function effectiveTool(project, selected) {
 	if (!project.script) return selected;
-	if (project.tools.includes("supabase")) return "supabase";
+	if (project.tools.length === 1) return project.tools[0] ?? null;
 	return null;
 }
-function childEnv(project, tool, url) {
-	const env = {
-		...process.env,
-		DATABASE_URL: url
-	};
-	if (project.script || tool !== "payload") return env;
-	env.DATABASE_URI = url;
-	if (project.payloadVercelPostgres) env.POSTGRES_URL = url;
-	return env;
+async function selectTool(project) {
+	if (project.script) return null;
+	if (project.tools.length === 1) {
+		const only = project.tools[0];
+		if (!only) halt(NO_COMMAND);
+		warn(defaultCommandWarning(only));
+		return only;
+	}
+	const tool = await selectOne("More than one tool was found. Which should Sandpiper run?", project.tools.map((entry) => ({
+		name: TOOL_LABELS[entry],
+		value: entry
+	})));
+	warn(defaultCommandWarning(tool));
+	return tool;
+}
+async function promptForAction() {
+	return selectOne("What do you want to do?", [
+		{
+			name: "Status",
+			value: "status"
+		},
+		{
+			name: "Migrate",
+			value: "migrate"
+		},
+		{
+			name: "Generate",
+			value: "generate"
+		}
+	], "status");
+}
+async function promptForTarget(targets) {
+	const index = await selectOne("Which database?", targets.map((target, position) => ({
+		name: `${target.label}  ${target.key} → ${shownSecret(target.value)}`,
+		value: String(position)
+	})));
+	const target = targets[Number(index)];
+	if (!target) halt("The selected database is not available.");
+	return target;
 }
 function defaultCommandWarning(tool) {
 	return `No db:migrate or migrate script found. Using the default ${TOOL_LABELS[tool]} command.`;
-}
-async function promptForTool(tools) {
-	return (await inquirer.prompt([{
-		type: "select",
-		name: "tool",
-		message: "More than one tool was found. Which should Sandpiper run?",
-		choices: tools.map((tool) => ({
-			name: TOOL_LABELS[tool],
-			value: tool
-		}))
-	}])).tool;
-}
-async function promptForAction() {
-	return (await inquirer.prompt([{
-		type: "select",
-		name: "action",
-		message: "What do you want to do?",
-		choices: [{
-			name: "Status",
-			value: "status"
-		}, {
-			name: "Migrate",
-			value: "migrate"
-		}],
-		default: "status"
-	}])).action;
-}
-async function promptForEnvironment(environments) {
-	const answer = await inquirer.prompt([{
-		type: "select",
-		name: "environment",
-		message: "Which environment?",
-		choices: environments.map((environment) => ({
-			name: ENVIRONMENT_LABELS[environment.name],
-			value: environment.name
-		}))
-	}]);
-	const selected = environments.find((environment) => environment.name === answer.environment);
-	if (!selected) throw new Error("The selected environment is not available.");
-	return selected;
-}
-async function confirmProduction() {
-	return (await inquirer.prompt([{
-		type: "confirm",
-		name: "apply",
-		message: "Apply migrations to production?",
-		default: false
-	}])).apply;
-}
-function warn(message) {
-	if (message) ora().warn(chalk.yellowBright(message));
 }
 function fail(message, exitCode = 1) {
 	console.error(chalk.red(message));
@@ -25846,12 +27569,19 @@ function fail(message, exitCode = 1) {
 const HELP_AFTER = [
 	"",
 	"Runs an interactive flow in the current Node.js project. Sandpiper asks whether to",
-	"check status or apply migrations (default: status), then which available environment",
-	"to use. Migrate against production asks for confirmation and defaults to no.",
+	"check status, apply migrations, or generate a Payload migration (default: status),",
+	"then which database to use. Migrate asks you to type that database's name.",
+	"Migrate against production also asks for confirmation and defaults to no.",
 	"",
-	"Detects Prisma, Drizzle, Payload, and the Supabase CLI. Reads",
-	"DATABASE_URL_STAGING_UNPOOLED, DATABASE_URL_STAGING,",
-	"DATABASE_URL_PRODUCTION_UNPOOLED, and DATABASE_URL_PRODUCTION.",
+	"Detects Prisma, Drizzle, Payload, and the Supabase CLI. Targets come from",
+	"DATABASE_URL_<TARGET>_UNPOOLED (or the bare name when that is unset) in the",
+	"environment or in .env.schema. An op:// reference is resolved only after you pick",
+	"that target. Optional overrides live in package.json under \"sandpiper\".",
+	"",
+	"Generate does not use a database. Its SQL review matches line patterns: it does",
+	"not parse SQL and it does not read the down function.",
+	"",
+	"The database URL is never printed. The command line is never printed.",
 	""
 ].join("\n");
 function createProgram() {

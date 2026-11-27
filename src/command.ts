@@ -127,10 +127,28 @@ function drizzleArgs(action: Action, url: string): string[] {
 
 function payloadArgv(input: BuildCommandInput): string[] {
   const argument = input.action === 'status' ? 'migrate:status' : 'migrate'
-  if (input.payloadScript !== null && input.payloadScript.trim() !== '') {
-    return runScript(input.packageManager, input.yarnMajor, 'payload', [argument])
+  return invokePayload(input.packageManager, input.yarnMajor, input.payloadScript, [argument])
+}
+
+export function invokeScript(
+  packageManager: PackageManager,
+  yarnMajor: YarnMajor,
+  script: string,
+  args: string[] = [],
+): string[] {
+  return runScript(packageManager, yarnMajor, script, args)
+}
+
+export function invokePayload(
+  packageManager: PackageManager,
+  yarnMajor: YarnMajor,
+  payloadScript: string | null,
+  args: string[],
+): string[] {
+  if (payloadScript !== null && payloadScript.trim() !== '') {
+    return runScript(packageManager, yarnMajor, 'payload', args)
   }
-  return runBinary(input.packageManager, input.yarnMajor, 'payload', [argument])
+  return runBinary(packageManager, yarnMajor, 'payload', args)
 }
 
 function supabaseArgv(input: BuildCommandInput): string[] {

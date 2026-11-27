@@ -1,16 +1,22 @@
 import chalk from 'chalk'
-import inquirer from 'inquirer'
-import ora from 'ora'
 
-import { buildCommand } from './command.ts'
-import { EnvError, resolveEnvironments } from './env.ts'
-import { executeCommand } from './execute.ts'
-import { ProjectError, loadProject } from './project.ts'
+import { EnvError, FlowStop, ProjectError } from './errors.ts'
+import { generate } from './generate.ts'
+import { loadProject } from './project.ts'
+import { cancel, confirm, halt, selectOne, warn } from './prompts.ts'
+import { applyMigrations, refuseDirtyTree, showStatus } from './remote.ts'
+import {
+  discoverTargets,
+  missingTargetsMessage,
+  readSchemaFile,
+  shellOverrideWarnings,
+  shownSecret,
+} from './schema.ts'
 
-import type { EnvironmentName, ResolvedEnvironment } from './env.ts'
 import type { DetectedProject, ToolId } from './project.ts'
+import type { Target } from './schema.ts'
 
-type Action = 'status' | 'migrate'
+type Action = 'status' | 'migrate' | 'generate'
 
 const NO_COMMAND =
   'No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.'
@@ -24,19 +30,22 @@ const TOOL_LABELS = {
   supabase: 'Supabase CLI',
 } as const satisfies Record<ToolId, string>
 
-const ENVIRONMENT_LABELS = {
-  staging: 'Staging',
-  production: 'Production',
-} as const satisfies Record<EnvironmentName, string>
-
 export async function run(): Promise<void> {
   try {
     await runFlow()
   } catch (error) {
-    // Ctrl+C is mapped to exit 130 by src/index.ts. Let that rejection through.
     if (error instanceof Error && error.name === 'ExitPromptError') throw error
     if (error instanceof ProjectError || error instanceof EnvError) {
       fail(error.message, error.exitCode)
+      return
+    }
+    if (error instanceof FlowStop) {
+      if (!error.message) {
+        process.exitCode = error.exitCode
+        return
+      }
+      if (error.exitCode === 0) console.log(error.message)
+      else fail(error.message, error.exitCode)
       return
     }
     throw error
@@ -45,168 +54,115 @@ export async function run(): Promise<void> {
 
 async function runFlow(): Promise<void> {
   const project = await loadProject(process.cwd())
-  warn(project.packageManagerWarning)
+  if (project.packageManagerWarning) warn(project.packageManagerWarning)
 
-  // Known before any URL lookup or prompt. A project with nothing to run should not
-  // continue into varlock or the environment prompt.
   if (!project.script && project.tools.length === 0) {
     fail(NO_COMMAND)
     return
   }
 
-  const resolved = await resolveEnvironments({
-    cwd: project.cwd,
-    hasVarlock: project.hasVarlock,
-    packageManager: project.packageManager,
-    yarnMajor: project.yarnMajor,
-    env: process.env,
-  })
-  for (const message of resolved.warnings) warn(message)
-
-  let tool: ToolId | null = null
-  if (!project.script && project.tools.length === 1) {
-    const only = project.tools[0]
-    if (!only) {
-      fail(NO_COMMAND)
-      return
-    }
-    tool = only
-    warn(defaultCommandWarning(tool))
-  }
-
-  // Everything above can be decided without a person at the keyboard.
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     fail(TERMINAL_REQUIRED)
     return
   }
 
-  if (!project.script && tool === null) {
-    tool = await promptForTool(project.tools)
-    warn(defaultCommandWarning(tool))
-  }
-
   const action = await promptForAction()
-  const environment = await promptForEnvironment(resolved.environments)
-
-  if (action === 'migrate' && environment.name === 'production') {
-    const apply = await confirmProduction()
-    if (!apply) {
-      console.log('Cancelled.')
-      process.exitCode = 0
-      return
-    }
+  if (action === 'generate') {
+    await generate(project)
+    return
   }
 
-  const selectedTool = toolForCommand(project, tool)
-  const built = buildCommand({
-    packageManager: project.packageManager,
-    yarnMajor: project.yarnMajor,
-    script: project.script,
-    tool: selectedTool,
-    prismaMajor: project.prismaMajor,
-    hasVarlock: project.hasVarlock,
-    payloadScript: project.payloadScript,
-    payloadVercelPostgres: project.payloadVercelPostgres,
-    supabasePackage: project.supabasePackage,
-    action,
-    url: environment.url,
-  })
-  for (const message of built.warnings) warn(message)
+  const tool = await selectTool(project)
+  if (action === 'migrate') await refuseDirtyTree(project, effectiveTool(project, tool))
 
-  const code = await executeCommand({
-    cwd: project.cwd,
-    argv: built.argv,
-    env: childEnv(project, tool, environment.url),
-    successLine: action === 'status' ? 'Status completed.' : 'Migrations completed.',
+  for (const message of shellOverrideWarnings(
+    project.config.dbEnvVar,
+    project.config.schemaFile,
+    process.env,
+  )) {
+    warn(message)
+  }
+  if (project.adapters.length === 1 && project.adapters[0] === 'db-d1-sqlite') {
+    warn(
+      'Cloudflare D1 is reached through a Worker binding, not a connection URI. Apply D1 migrations with wrangler or your deploy pipeline instead.',
+    )
+    const proceed = await confirm('Continue anyway?', false)
+    if (!proceed) cancel()
+  }
+
+  const schemaText = await readSchemaFile(project.cwd, project.config.schemaFile)
+  const discovered = discoverTargets({
+    config: project.config,
+    schemaText,
+    env: process.env,
   })
-  process.exitCode = code
+  for (const message of discovered.warnings) warn(message)
+  if (discovered.targets.length === 0) halt(missingTargetsMessage(project.config))
+
+  const target = await promptForTarget(discovered.targets)
+  if (target.sensitive === false) {
+    warn(
+      `${target.key} is not marked @sensitive in ${project.config.schemaFile}, so varlock will not redact it in logs. Add "# @sensitive" above it.`,
+    )
+  }
+
+  const selected = effectiveTool(project, tool)
+  if (action === 'status') {
+    await showStatus({ project, tool: selected, target })
+    return
+  }
+  await applyMigrations({ project, tool: selected, target })
 }
 
-// A user script is the command, so several detected tools do not need a choice. Supabase
-// is the exception the command builder needs: a script is not given `--remote`, and that
-// warning is keyed off the tool id when detection came only from supabase/config.toml.
-function toolForCommand(project: DetectedProject, selected: ToolId | null): ToolId | null {
+function effectiveTool(project: DetectedProject, selected: ToolId | null): ToolId | null {
   if (!project.script) return selected
-  if (project.tools.includes('supabase')) return 'supabase'
+  if (project.tools.length === 1) return project.tools[0] ?? null
   return null
 }
 
-// Scripts honor DATABASE_URL themselves. Payload's default command has no URL flag, so the
-// child also gets the names its adapter reads.
-function childEnv(project: DetectedProject, tool: ToolId | null, url: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: url }
-  if (project.script || tool !== 'payload') return env
-  env.DATABASE_URI = url
-  if (project.payloadVercelPostgres) env.POSTGRES_URL = url
-  return env
+async function selectTool(project: DetectedProject): Promise<ToolId | null> {
+  if (project.script) return null
+  if (project.tools.length === 1) {
+    const only = project.tools[0]
+    if (!only) halt(NO_COMMAND)
+    warn(defaultCommandWarning(only))
+    return only
+  }
+  const tool = await selectOne(
+    'More than one tool was found. Which should Sandpiper run?',
+    project.tools.map((entry) => ({ name: TOOL_LABELS[entry], value: entry })),
+  )
+  warn(defaultCommandWarning(tool))
+  return tool
+}
+
+async function promptForAction(): Promise<Action> {
+  return selectOne(
+    'What do you want to do?',
+    [
+      { name: 'Status', value: 'status' },
+      { name: 'Migrate', value: 'migrate' },
+      { name: 'Generate', value: 'generate' },
+    ],
+    'status',
+  )
+}
+
+async function promptForTarget(targets: readonly Target[]): Promise<Target> {
+  const index = await selectOne(
+    'Which database?',
+    targets.map((target, position) => ({
+      name: `${target.label}  ${target.key} → ${shownSecret(target.value)}`,
+      value: String(position),
+    })),
+  )
+  const target = targets[Number(index)]
+  if (!target) halt('The selected database is not available.')
+  return target
 }
 
 function defaultCommandWarning(tool: ToolId): string {
   return `No db:migrate or migrate script found. Using the default ${TOOL_LABELS[tool]} command.`
-}
-
-// inquirer 14 registers the choice list as `select`. The older `list` name is not a prompt type.
-async function promptForTool(tools: readonly ToolId[]): Promise<ToolId> {
-  const answer = await inquirer.prompt<{ tool: ToolId }>([
-    {
-      type: 'select',
-      name: 'tool',
-      message: 'More than one tool was found. Which should Sandpiper run?',
-      choices: tools.map((tool) => ({ name: TOOL_LABELS[tool], value: tool })),
-    },
-  ])
-  return answer.tool
-}
-
-async function promptForAction(): Promise<Action> {
-  const answer = await inquirer.prompt<{ action: Action }>([
-    {
-      type: 'select',
-      name: 'action',
-      message: 'What do you want to do?',
-      choices: [
-        { name: 'Status', value: 'status' },
-        { name: 'Migrate', value: 'migrate' },
-      ],
-      default: 'status',
-    },
-  ])
-  return answer.action
-}
-
-async function promptForEnvironment(
-  environments: readonly ResolvedEnvironment[],
-): Promise<ResolvedEnvironment> {
-  const answer = await inquirer.prompt<{ environment: EnvironmentName }>([
-    {
-      type: 'select',
-      name: 'environment',
-      message: 'Which environment?',
-      choices: environments.map((environment) => ({
-        name: ENVIRONMENT_LABELS[environment.name],
-        value: environment.name,
-      })),
-    },
-  ])
-  const selected = environments.find((environment) => environment.name === answer.environment)
-  if (!selected) throw new Error('The selected environment is not available.')
-  return selected
-}
-
-async function confirmProduction(): Promise<boolean> {
-  const answer = await inquirer.prompt<{ apply: boolean }>([
-    {
-      type: 'confirm',
-      name: 'apply',
-      message: 'Apply migrations to production?',
-      default: false,
-    },
-  ])
-  return answer.apply
-}
-
-function warn(message: string | null): void {
-  if (message) ora().warn(chalk.yellowBright(message))
 }
 
 function fail(message: string, exitCode = 1): void {

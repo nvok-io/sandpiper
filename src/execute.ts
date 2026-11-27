@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process'
 import { constants } from 'node:os'
 import ora from 'ora'
 
+import type { StdioOptions } from 'node:child_process'
+
 const SECRET_ENV_KEYS = [
   'DATABASE_URL',
   'DATABASE_URI',
@@ -18,7 +20,8 @@ export function executeCommand(input: {
   cwd: string
   argv: string[]
   env: NodeJS.ProcessEnv
-  successLine: string
+  successLine?: string
+  announceSuccess?: boolean
 }): Promise<number> {
   const secrets = collectSecrets(input.env, input.argv)
 
@@ -69,7 +72,9 @@ export function executeCommand(input: {
         return
       }
       if (code === 0) {
-        ora().succeed(redact(input.successLine, secrets))
+        if (input.announceSuccess !== false && input.successLine) {
+          ora().succeed(redact(input.successLine, secrets))
+        }
         finish(0)
         return
       }
@@ -80,10 +85,87 @@ export function executeCommand(input: {
   })
 }
 
+const MAX_COLLECTED_BYTES = 2 * 1024 * 1024
+
+export function streamCommand(input: {
+  cwd: string
+  argv: string[]
+  env: NodeJS.ProcessEnv
+  echo?: boolean
+}): Promise<{ status: number; output: string; truncated: boolean }> {
+  const secrets = collectSecrets(input.env, input.argv)
+  const echo = input.echo !== false
+
+  if (input.argv.length === 0 || !input.argv[0]) {
+    return Promise.resolve({ status: 1, output: 'No command to run.', truncated: false })
+  }
+  if (process.platform === 'win32') {
+    const blocked = windowsBlockReason(input.argv, readDatabaseUrl(input.env))
+    if (blocked) {
+      return Promise.resolve({ status: 1, output: redact(blocked, secrets), truncated: false })
+    }
+  }
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (status: number, output: string, truncated: boolean) => {
+      if (settled) return
+      settled = true
+      resolve({ status, output, truncated })
+    }
+
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawnCommand(input.argv, input.cwd, { ...input.env }, 'pipe')
+    } catch (error) {
+      finish(1, redact(error instanceof Error ? error.message : String(error), secrets), false)
+      return
+    }
+
+    const stdout = child.stdout
+    const stderr = child.stderr
+    if (!stdout || !stderr) {
+      child.kill('SIGKILL')
+      finish(1, 'Could not read the command output.', false)
+      return
+    }
+
+    const chunks: Buffer[] = []
+    let total = 0
+    let truncated = false
+    const take = (chunk: Buffer, stream: NodeJS.WriteStream) => {
+      if (echo) stream.write(chunk)
+      if (truncated) return
+      if (total + chunk.length > MAX_COLLECTED_BYTES) {
+        truncated = true
+        return
+      }
+      chunks.push(chunk)
+      total += chunk.length
+    }
+
+    stdout.on('data', (chunk: Buffer) => take(chunk, process.stdout))
+    stderr.on('data', (chunk: Buffer) => take(chunk, process.stderr))
+
+    child.on('error', (error: Error) => {
+      finish(1, redact(error.message, secrets), truncated)
+    })
+    child.on('close', (code, signal) => {
+      const output = Buffer.concat(chunks).toString('utf8')
+      if (signal) {
+        finish(exitCodeForSignal(signal), output, truncated)
+        return
+      }
+      finish(code ?? 1, output, truncated)
+    })
+  })
+}
+
 function spawnCommand(
   argv: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
+  mode: 'inherit' | 'pipe' = 'inherit',
 ): ReturnType<typeof spawn> {
   const file = argv[0]
   if (!file) {
@@ -94,12 +176,13 @@ function spawnCommand(
   // Quote every argument ourselves and pass one command string so Node does not concatenate
   // raw arguments (DEP0190). Unix stays a direct spawn: the URL is one argv element and is
   // never interpreted by a shell.
+  const stdio: StdioOptions = mode === 'pipe' ? ['ignore', 'pipe', 'pipe'] : 'inherit'
   if (process.platform === 'win32') {
     const command = windowsCommandLine(argv, readDatabaseUrl(env))
     return spawn(command, {
       cwd,
       env,
-      stdio: 'inherit',
+      stdio,
       shell: true,
       windowsHide: true,
     })
@@ -108,7 +191,7 @@ function spawnCommand(
   return spawn(file, argv.slice(1), {
     cwd,
     env,
-    stdio: 'inherit',
+    stdio,
     shell: false,
   })
 }
@@ -170,6 +253,9 @@ function collectSecrets(env: NodeJS.ProcessEnv, argv: readonly string[]): string
   for (const key of SECRET_ENV_KEYS) {
     const value = env[key]
     if (typeof value === 'string') pushSecret(secrets, value, true)
+  }
+  for (const value of Object.values(env)) {
+    if (typeof value === 'string' && value.includes('://')) pushSecret(secrets, value, false)
   }
   for (const arg of argv) {
     if (arg.includes('://')) pushSecret(secrets, arg, false)
