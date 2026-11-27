@@ -7180,8 +7180,8 @@ function streamCommand(input) {
 		const chunks = [];
 		let total = 0;
 		let truncated = false;
-		const take = (chunk, stream) => {
-			if (echo) stream.write(chunk);
+		stdout.on("data", (chunk) => {
+			if (echo) process.stdout.write(chunk);
 			if (truncated) return;
 			if (total + chunk.length > MAX_COLLECTED_BYTES) {
 				truncated = true;
@@ -7189,9 +7189,10 @@ function streamCommand(input) {
 			}
 			chunks.push(chunk);
 			total += chunk.length;
-		};
-		stdout.on("data", (chunk) => take(chunk, process.stdout));
-		stderr.on("data", (chunk) => take(chunk, process.stderr));
+		});
+		stderr.on("data", (chunk) => {
+			if (echo) process.stderr.write(chunk);
+		});
 		child.on("error", (error) => {
 			finish(1, redact(error.message, secrets), truncated);
 		});
@@ -7405,18 +7406,21 @@ function readRemote(value) {
 function readCommitMessage(value) {
 	if (value === void 0) return DEFAULT_CONFIG.commitMessage;
 	if (typeof value !== "string") throw new ProjectError("sandpiper.commitMessage must be a string.");
-	const cleaned = sanitizeLabel(value);
+	const cleaned = stripControls(value).trim();
 	if (!cleaned) throw new ProjectError("sandpiper.commitMessage is empty.");
 	return cleaned.length > 200 ? cleaned.slice(0, 200) : cleaned;
 }
 function sanitizeLabel(value) {
+	return stripControls(value).trim().slice(0, 80);
+}
+function stripControls(value) {
 	let cleaned = "";
 	for (const character of value) {
 		const code = character.codePointAt(0);
 		if (code === void 0 || code < 32 || code === 127) continue;
 		cleaned += character;
 	}
-	return cleaned.trim().slice(0, 80);
+	return cleaned;
 }
 function isRecord$3(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);

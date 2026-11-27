@@ -181,19 +181,23 @@ function readCommitMessage(value: unknown): string {
   if (typeof value !== 'string') {
     throw new ProjectError('sandpiper.commitMessage must be a string.')
   }
-  const cleaned = sanitizeLabel(value)
+  const cleaned = stripControls(value).trim()
   if (!cleaned) throw new ProjectError('sandpiper.commitMessage is empty.')
   return cleaned.length > 200 ? cleaned.slice(0, 200) : cleaned
 }
 
 function sanitizeLabel(value: string): string {
+  return stripControls(value).trim().slice(0, 80)
+}
+
+function stripControls(value: string): string {
   let cleaned = ''
   for (const character of value) {
     const code = character.codePointAt(0)
     if (code === undefined || code < 32 || code === 127) continue
     cleaned += character
   }
-  return cleaned.trim().slice(0, 80)
+  return cleaned
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

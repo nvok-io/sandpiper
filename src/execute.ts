@@ -130,11 +130,13 @@ export function streamCommand(input: {
       return
     }
 
+    // Parsers read stdout only. Stderr is echoed for the operator and is not
+    // mixed in, so a warning cannot split a pending-migration list.
     const chunks: Buffer[] = []
     let total = 0
     let truncated = false
-    const take = (chunk: Buffer, stream: NodeJS.WriteStream) => {
-      if (echo) stream.write(chunk)
+    stdout.on('data', (chunk: Buffer) => {
+      if (echo) process.stdout.write(chunk)
       if (truncated) return
       if (total + chunk.length > MAX_COLLECTED_BYTES) {
         truncated = true
@@ -142,10 +144,10 @@ export function streamCommand(input: {
       }
       chunks.push(chunk)
       total += chunk.length
-    }
-
-    stdout.on('data', (chunk: Buffer) => take(chunk, process.stdout))
-    stderr.on('data', (chunk: Buffer) => take(chunk, process.stderr))
+    })
+    stderr.on('data', (chunk: Buffer) => {
+      if (echo) process.stderr.write(chunk)
+    })
 
     child.on('error', (error: Error) => {
       finish(1, redact(error.message, secrets), truncated)
