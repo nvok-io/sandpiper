@@ -77,6 +77,7 @@ Pass CLI arguments after the script name, e.g. `pnpm dev --help`.
 | `pnpm format`    | Formats with Oxfmt (`pnpm format:check` only reports)        |
 | `pnpm typecheck` | Type-checks with `tsc --noEmit`                              |
 | `pnpm check`     | Verification gate: lint, format check, typecheck, then build |
+| `pnpm release`   | Bumps the version, updates `CHANGELOG.md`, commits, and tags |
 
 `pnpm check` is the verification gate. Run it before pushing.
 
@@ -101,3 +102,16 @@ tsdown.config.ts   Bundler configuration
 `pnpm build` produces one self-contained, executable ES module, `bin/sandpiper.mjs`. Every
 dependency is inlined into it, which is why `chalk`, `commander`, `inquirer` and `ora` are listed
 under `devDependencies`: the published package needs nothing installed besides Node.js.
+
+## Releasing
+
+Release from a clean checkout of `main`. The published package is `@nvok/sandpiper`. The command is
+still `sandpiper`. CI publishes the tag and does not bump the version.
+
+```sh
+pnpm release --dry-run   # preview the bump, changelog, and tag
+pnpm release             # bump package.json, update CHANGELOG.md, commit, and tag
+git push --follow-tags
+```
+
+Pass `--dry-run` directly. `pnpm release -- --dry-run` does not turn dry-run on.
