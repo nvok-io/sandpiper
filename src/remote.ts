@@ -58,7 +58,11 @@ export async function showStatus(input: {
   target: Target
 }): Promise<void> {
   info(`Resolving ${input.target.key} only.`)
-  const resolved = await resolveTarget(input.target, input.project.config.schemaFile)
+  const resolved = await resolveTarget(
+    input.target,
+    input.project.config.schemaFile,
+    input.project.cwd,
+  )
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)
@@ -123,7 +127,11 @@ export async function applyMigrations(input: {
   }
 
   info(`Resolving ${input.target.key} only.`)
-  const resolved = await resolveTarget(input.target, input.project.config.schemaFile)
+  const resolved = await resolveTarget(
+    input.target,
+    input.project.config.schemaFile,
+    input.project.cwd,
+  )
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)

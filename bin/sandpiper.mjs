@@ -5,13 +5,14 @@ import os, { constants } from "node:os";
 import tty from "node:tty";
 import { EventEmitter } from "node:events";
 import childProcess, { spawn, spawnSync } from "node:child_process";
-import path, { delimiter, join, relative, resolve, sep } from "node:path";
-import fs, { constants as constants$1, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path, { delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import fs, { constants as constants$1, createReadStream, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters, styleText } from "node:util";
 import { access, mkdir, readFile, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
-import readline$2, * as readline from "node:readline";
+import * as readline from "node:readline";
+import readline$2, { createInterface } from "node:readline";
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -25869,10 +25870,11 @@ function shellOverrideWarnings(dbEnvVar, schemaFile, env) {
 	if (value === void 0) return [];
 	return [`${dbEnvVar} is set in this shell (${value.toLowerCase().startsWith("op://") ? sanitizeDisplay(value, 180) : maskUri(value)}). varlock lets it win over ${schemaFile}, so a dev server would push schema changes straight to that database.`, "Unset it unless you mean to develop against it."];
 }
-async function resolveTarget(target, schemaFile) {
-	const url = await resolveClassified(target.value, target.key);
-	const extras = {};
+async function resolveTarget(target, schemaFile, cwd) {
 	const warnings = [];
+	const files = target.value.kind === "envfile" || target.extras.some((extra) => extra.value.kind === "envfile") ? await envFileContext(cwd, schemaFile) : null;
+	const url = target.value.kind === "envfile" ? await requireFromEnvFiles(requiredFiles(files, target.key), target.key, schemaFile) : await resolveClassified(target.value, target.key);
+	const extras = {};
 	for (const extra of target.extras) {
 		if (extra.missing || extra.value.kind === "empty") {
 			warnings.push(`No ${extra.key} in ${schemaFile}; the project's own ${extra.name} will be used.`);
@@ -25880,6 +25882,20 @@ async function resolveTarget(target, schemaFile) {
 		}
 		if (extra.value.kind === "unsupported") {
 			warnings.push(`${extra.key} is a varlock expression without an op:// reference or a plain URI, so it was not set.`);
+			continue;
+		}
+		if (extra.value.kind === "envfile") {
+			const picked = await readFromEnvFiles(requiredFiles(files, extra.key), extra.key);
+			if (!picked) {
+				warnings.push(`No ${extra.key} in ${schemaFile} or an env file; the project's own ${extra.name} will be used.`);
+				continue;
+			}
+			const resolved = await materializeFileValue(picked.raw, extra.key);
+			if (resolved === null) {
+				warnings.push(`${extra.key} in ${picked.file} is not a URI or an op:// reference, so it was not set.`);
+				continue;
+			}
+			extras[extra.name] = resolved;
 			continue;
 		}
 		extras[extra.name] = await resolveClassified(extra.value, extra.key);
@@ -25892,7 +25908,9 @@ async function resolveTarget(target, schemaFile) {
 	};
 }
 function shownSecret(value) {
-	return value.kind === "op" ? value.ref : maskUri(value.value);
+	if (value.kind === "op") return value.ref;
+	if (value.kind === "envfile") return "(env file)";
+	return maskUri(value.value);
 }
 function explicitTargets(input, schema, warnings) {
 	const targets = [];
@@ -25905,7 +25923,7 @@ function explicitTargets(input, schema, warnings) {
 			warnings.push(`${spec.key} (named in package.json but not usable)`);
 			continue;
 		}
-		if (resolved.value.kind !== "op" && resolved.value.kind !== "literal") continue;
+		if (!isResolvable(resolved.value)) continue;
 		targets.push({
 			label,
 			key: spec.key,
@@ -25961,7 +25979,7 @@ function conventionTargets(input, schema, warnings) {
 function choosePair(token, unpooledKey, bareKey, env, schema, warnings) {
 	if (unpooledKey) {
 		const resolved = resolveKey(unpooledKey, env, schema, warnings, { blockMessage: true });
-		if (resolved?.value.kind === "op" || resolved?.value.kind === "literal") return {
+		if (resolved && isResolvable(resolved.value)) return {
 			key: unpooledKey,
 			value: resolved.value,
 			sensitive: resolved.sensitive,
@@ -25970,7 +25988,7 @@ function choosePair(token, unpooledKey, bareKey, env, schema, warnings) {
 	}
 	if (bareKey) {
 		const resolved = resolveKey(bareKey, env, schema, warnings, { blockMessage: true });
-		if (resolved?.value.kind === "op" || resolved?.value.kind === "literal") return {
+		if (resolved && isResolvable(resolved.value)) return {
 			key: bareKey,
 			value: resolved.value,
 			sensitive: resolved.sensitive,
@@ -25999,13 +26017,10 @@ function resolveKey(key, env, schema, warnings, options) {
 	}
 	if (!item) return null;
 	const classified = classifyValue(item.raw);
-	if (classified.kind === "empty") {
-		warnings.push(`${key} (no value)`);
-		return {
-			value: classified,
-			sensitive
-		};
-	}
+	if (classified.kind === "empty") return {
+		value: { kind: "envfile" },
+		sensitive
+	};
 	if (classified.kind === "unsupported") {
 		warnings.push(`${key} (value is a varlock expression without an op:// reference; Sandpiper can only resolve op:// references and plain URIs)`);
 		return {
@@ -26036,10 +26051,17 @@ function extrasFor(token, input, schema) {
 			value: { kind: "empty" },
 			missing: true
 		};
+		const classified = classifyValue(item.raw);
+		if (classified.kind === "empty") return {
+			name,
+			key,
+			value: { kind: "envfile" },
+			missing: false
+		};
 		return {
 			name,
 			key,
-			value: classifyValue(item.raw),
+			value: classified,
 			missing: false
 		};
 	});
@@ -26079,6 +26101,234 @@ async function readOp(ref, key) {
 	const secret = (result.stdout ?? "").trim();
 	if (!secret) throw new EnvError(`The 1Password reference for ${key} was empty.`, 1);
 	return secret;
+}
+const ENV_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+function isResolvable(value) {
+	return value.kind === "op" || value.kind === "literal" || value.kind === "envfile";
+}
+function requiredFiles(files, key) {
+	if (files) return files;
+	throw new EnvError(`Could not read an env file for ${key}.`, 1);
+}
+async function requireFromEnvFiles(files, key, schemaFile) {
+	const picked = await readFromEnvFiles(files, key);
+	if (!picked) throw new EnvError(`${key} is blank in ${schemaFile}. It is not set in the process environment or in ${files.lookedIn}.`, 1);
+	const resolved = await materializeFileValue(picked.raw, key);
+	if (resolved === null) throw new EnvError(`${key} in ${picked.file} is not a URI or an op:// reference.`, 1);
+	return resolved;
+}
+async function materializeFileValue(raw, key) {
+	if (!raw || raw.includes("\0") || /[\r\n]/.test(raw)) return null;
+	const classified = classifyValue(raw);
+	if (classified.kind === "literal") return classified.value;
+	if (classified.kind === "op") return readOp(classified.ref, key);
+	return null;
+}
+async function envFileContext(cwd, schemaFile) {
+	const projectRoot = resolve(cwd);
+	const schemaPath = resolve(projectRoot, schemaFile);
+	if (!isInside(projectRoot, schemaPath)) throw new EnvError("The schema file must stay inside the project.", 1);
+	const directory = dirname(schemaPath);
+	if (!isInside(projectRoot, directory)) throw new EnvError("The schema file must stay inside the project.", 1);
+	const current = await currentEnvironment(projectRoot, directory, schemaPath);
+	const names = [".env", ".env.local"];
+	if (current) names.push(`.env.${current}`, `.env.${current}.local`);
+	return {
+		projectRoot,
+		directory,
+		names,
+		lookedIn: lookedIn(names)
+	};
+}
+async function readFromEnvFiles(files, key) {
+	const hits = await Promise.all(files.names.map(async (file) => ({
+		file,
+		raw: await readOneKey(files.projectRoot, files.directory, file, key)
+	})));
+	let picked = null;
+	for (const hit of hits) {
+		if (hit.raw === void 0 || hit.raw.length === 0) continue;
+		picked = {
+			raw: hit.raw,
+			file: hit.file
+		};
+	}
+	return picked;
+}
+async function readOneKey(projectRoot, directory, fileName, key) {
+	if (!isEnvFileName(fileName)) throw new EnvError("The env file name is not usable.", 1);
+	if (!ENV_KEY.test(key)) throw new EnvError("The environment variable name is not usable.", 1);
+	const absolute = resolve(directory, fileName);
+	if (!isInside(projectRoot, absolute)) throw new EnvError(`${fileName} must stay inside the project.`, 1);
+	let real = absolute;
+	try {
+		real = await realpath(absolute);
+	} catch (error) {
+		if (isMissing$2(error)) return void 0;
+		throw new EnvError(`Could not read ${fileName}.`, 1);
+	}
+	if (!isInside(projectRoot, real)) throw new EnvError(`${fileName} must stay inside the project.`, 1);
+	let info;
+	try {
+		info = await stat(real);
+	} catch (error) {
+		if (isMissing$2(error)) return void 0;
+		throw new EnvError(`Could not read ${fileName}.`, 1);
+	}
+	if (!info.isFile()) throw new EnvError(`${fileName} is not a file.`, 1);
+	if (info.size > 1e6) throw new EnvError(`${fileName} is too large to read.`, 1);
+	return readKeyFromStream(real, fileName, key);
+}
+async function readKeyFromStream(realPath, fileName, key) {
+	const stream = createReadStream(realPath, { encoding: "utf8" });
+	const lines = createInterface({
+		input: stream,
+		crlfDelay: 1e400
+	});
+	let found;
+	let failed;
+	let finished = false;
+	stream.on("error", (error) => {
+		failed = error;
+	});
+	try {
+		for await (const line of lines) {
+			const value = valueOnLine(line.charCodeAt(0) === 65279 ? line.slice(1) : line, key);
+			if (typeof value === "string") found = value;
+		}
+		finished = true;
+	} catch (error) {
+		failed = error;
+	} finally {
+		lines.close();
+		stream.destroy();
+	}
+	if (!finished) {
+		if (isMissing$2(failed)) return void 0;
+		throw new EnvError(`Could not read ${fileName}.`, 1);
+	}
+	return found;
+}
+function valueOnLine(line, key) {
+	let trimmed = line.trim();
+	if (!trimmed || trimmed.startsWith("#")) return void 0;
+	if (trimmed.startsWith("export ")) trimmed = trimmed.slice(7).trimStart();
+	if (!trimmed.startsWith(key)) return void 0;
+	const boundary = trimmed.charAt(key.length);
+	if (boundary !== "=" && boundary !== " " && boundary !== "	") return void 0;
+	const after = trimmed.slice(key.length).trimStart();
+	if (!after.startsWith("=")) return void 0;
+	const parsed = parseRhs(after.slice(1));
+	if (!parsed) return void 0;
+	return parsed;
+}
+function parseRhs(rhs) {
+	const trimmed = rhs.trim();
+	if (!trimmed) return null;
+	const quote = trimmed.charAt(0);
+	if (quote === "\"" || quote === "'") {
+		const end = trimmed.indexOf(quote, 1);
+		if (end === -1) {
+			const rest = trimmed.slice(1).trim();
+			return rest.length > 0 ? rest : null;
+		}
+		const inner = trimmed.slice(1, end).trim();
+		return inner.length > 0 ? inner : null;
+	}
+	const commentAt = trimmed.search(/(?:^|\s)#/);
+	const bare = (commentAt === -1 ? trimmed : trimmed.slice(0, commentAt)).trim();
+	return bare.length > 0 ? bare : null;
+}
+async function currentEnvironment(projectRoot, directory, schemaPath) {
+	const text = await readProjectText(projectRoot, schemaPath, "the schema file");
+	if (!text) return null;
+	const flag = currentEnvDecorator(headerText(text));
+	if (!flag) return null;
+	if (flag.kind === "literal") return flag.name;
+	if (flag.name === "VARLOCK_ENV") return tokenFromProcess("VARLOCK_ENV");
+	const fromProcess = tokenFromProcess(flag.name);
+	if (fromProcess) return fromProcess;
+	if (processHasValue(flag.name)) return null;
+	let resolved = plainEnvName(parseSchema(text).items.get(flag.name)?.raw ?? "");
+	for (const fileName of [".env", ".env.local"]) {
+		const raw = await readOneKey(projectRoot, directory, fileName, flag.name);
+		if (raw === void 0) continue;
+		const token = plainEnvName(raw);
+		if (token) resolved = token;
+	}
+	return resolved;
+}
+function currentEnvDecorator(header) {
+	let found = null;
+	for (const match of header.matchAll(/@currentEnv\s*=\s*(\$?)([A-Za-z_][A-Za-z0-9_]*)/g)) {
+		const name = match[2];
+		if (!name || !ENV_NAME.test(name)) continue;
+		found = match[1] === "$" ? {
+			kind: "var",
+			name
+		} : {
+			kind: "literal",
+			name
+		};
+	}
+	return found;
+}
+function headerText(text) {
+	const source = text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+	const lines = [];
+	for (const line of source.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed && !trimmed.startsWith("#")) break;
+		lines.push(line);
+	}
+	return lines.join("\n");
+}
+function plainEnvName(raw) {
+	const parsed = parseRhs(raw);
+	if (!parsed || !ENV_NAME.test(parsed)) return null;
+	return parsed;
+}
+function tokenFromProcess(key) {
+	if (!processHasValue(key)) return null;
+	const value = envValue(process.env, key);
+	if (!value || !ENV_NAME.test(value)) return null;
+	return value;
+}
+function processHasValue(key) {
+	return envValue(process.env, key) !== void 0;
+}
+async function readProjectText(projectRoot, absolute, label) {
+	if (!isInside(projectRoot, absolute)) throw new EnvError(`${label} must stay inside the project.`, 1);
+	let real = absolute;
+	try {
+		real = await realpath(absolute);
+	} catch (error) {
+		if (isMissing$2(error)) return null;
+		throw new EnvError(`Could not read ${label}.`, 1);
+	}
+	if (!isInside(projectRoot, real)) throw new EnvError(`${label} must stay inside the project.`, 1);
+	let info;
+	try {
+		info = await stat(real);
+	} catch (error) {
+		if (isMissing$2(error)) return null;
+		throw new EnvError(`Could not read ${label}.`, 1);
+	}
+	if (!info.isFile()) throw new EnvError(`${label} is not a file.`, 1);
+	if (info.size > 1e6) throw new EnvError(`${label} is too large to read.`, 1);
+	const text = await readFile(real, "utf8");
+	return text.charCodeAt(0) === 65279 ? text.slice(1) : text;
+}
+function isEnvFileName(fileName) {
+	if (fileName === ".env" || fileName === ".env.local") return true;
+	return /^\.env\.([A-Za-z0-9][A-Za-z0-9_-]{0,40})(\.local)?$/.test(fileName);
+}
+function lookedIn(names) {
+	if (names.length <= 1) return names[0] ?? ".env";
+	if (names.length === 2) return `${names[0]} or ${names[1]}`;
+	const last = names[names.length - 1];
+	return `${names.slice(0, -1).join(", ")}, or ${last}`;
 }
 function envValue(env, key) {
 	if (!Object.hasOwn(env, key)) return void 0;
@@ -27038,7 +27288,7 @@ function isRecord(value) {
 // src/remote.ts
 async function showStatus(input) {
 	info(`Resolving ${input.target.key} only.`);
-	const resolved = await resolveTarget(input.target, input.project.config.schemaFile);
+	const resolved = await resolveTarget(input.target, input.project.config.schemaFile, input.project.cwd);
 	for (const message of resolved.warnings) warn(message);
 	const pooled = poolerWarning(resolved.url);
 	if (pooled) warn(pooled);
@@ -27080,7 +27330,7 @@ async function applyMigrations(input) {
 		else warn(`${fetched.message} Pending migrations cannot be matched to this branch.`);
 	}
 	info(`Resolving ${input.target.key} only.`);
-	const resolved = await resolveTarget(input.target, input.project.config.schemaFile);
+	const resolved = await resolveTarget(input.target, input.project.config.schemaFile, input.project.cwd);
 	for (const message of resolved.warnings) warn(message);
 	const pooled = poolerWarning(resolved.url);
 	if (pooled) warn(pooled);
@@ -27586,8 +27836,9 @@ const HELP_AFTER = [
 	"",
 	"Detects Prisma, Drizzle, Payload, and the Supabase CLI. Targets come from",
 	"DATABASE_URL_<TARGET>_UNPOOLED (or the bare name when that is unset) in the",
-	"environment or in .env.schema. An op:// reference is resolved only after you pick",
-	"that target. Optional overrides live in package.json under \"sandpiper\".",
+	"environment or in .env.schema. A blank schema value is read from an env file",
+	"only after you pick that target. An op:// reference is resolved the same way.",
+	"Optional overrides live in package.json under \"sandpiper\".",
 	"",
 	"Generate does not use a database. Its SQL review matches line patterns: it does",
 	"not parse SQL and it does not read the down function.",
