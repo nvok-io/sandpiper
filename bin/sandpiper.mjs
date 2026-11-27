@@ -8,7 +8,7 @@ import childProcess, { spawn, spawnSync } from "node:child_process";
 import path, { delimiter, join, relative, resolve, sep } from "node:path";
 import fs, { constants as constants$1, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters, styleText } from "node:util";
-import { access, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import readline$2, * as readline from "node:readline";
@@ -26111,8 +26111,9 @@ async function generate(project) {
 	if (project.adapters.length > 0 && project.adapters.every((name) => name === "db-mongodb")) halt("This project only uses @payloadcms/db-mongodb. Mongo migrations are not generated from the schema; write them by hand, then use migrate.");
 	const dir = project.config.migrationsDir ?? "src/migrations";
 	const folderExists = await directoryExists(project.cwd, dir);
-	const first = (folderExists ? await directoryNames(project.cwd, dir) : []).filter((name) => name !== "index.ts" && name !== "index.js").length === 0;
+	const first = (folderExists ? await directoryNames(project.cwd, dir) : []).filter((name) => isMigrationFile(name)).length === 0;
 	console.log("\nPreflight");
+	await refuseOtherStaged(project.cwd, "Unstage them (git restore --staged <file>) and rerun. Nothing has been written.");
 	if (first) {
 		info(`${dir} has no migrations yet, so this will be the project's initial migration: it creates every table the config defines.`);
 		if (!folderExists) info("The folder will be created. If the Payload config sets db.migrationDir elsewhere, set \"migrationsDir\" in package.json under \"sandpiper\" to match first.");
@@ -26183,7 +26184,7 @@ async function generate(project) {
 	const created = (await directoryNames(project.cwd, dir).catch(() => [])).filter((file) => !filesBefore.has(file));
 	if (createdFolder && created.length === 0) await removeIfEmpty(project.cwd, dir);
 	if (code !== 0) halt("", code);
-	const sqlFiles = created.filter((file) => /\.(ts|js)$/.test(file) && !/^index\.(ts|js)$/.test(file));
+	const sqlFiles = created.filter((file) => isMigrationFile(file));
 	if (sqlFiles.length === 0) {
 		ok("No schema changes detected. Nothing to do.");
 		return;
@@ -26203,12 +26204,7 @@ async function runGenerateStep(project, script, payloadArgs, hasScript) {
 }
 async function commitMigration(project, dir, created, options) {
 	console.log("\nCommit");
-	const staged = stagedFiles(project.cwd);
-	if ("error" in staged) halt(staged.error);
-	if (staged.length > 0) {
-		warn("Other files are already staged; the migration must be its own commit.");
-		halt("Unstage them (git restore --staged <file>) and rerun, or commit manually.");
-	}
+	await refuseOtherStaged(project.cwd, `The new files are already in ${dir}, uncommitted. Unstage the other files and commit this migration yourself. Do not rerun Generate; ${dir} is no longer clean.`);
 	const paths = [
 		...created.map((file) => `${dir}/${file}`),
 		`${dir}/index.ts`,
@@ -26277,9 +26273,20 @@ async function fileExists(cwd, file) {
 		return false;
 	}
 }
+function isMigrationFile(name) {
+	return !name.startsWith(".") && /\.(ts|js)$/.test(name) && !/^index\.(ts|js)$/.test(name);
+}
+async function refuseOtherStaged(cwd, next) {
+	const staged = stagedFiles(cwd);
+	if ("error" in staged) halt(staged.error);
+	if (staged.length === 0) return;
+	warn("Other files are already staged; the migration must be its own commit.");
+	for (const file of staged) info(file);
+	halt(next);
+}
 async function removeIfEmpty(cwd, dir) {
 	try {
-		if ((await readdir(join(cwd, dir))).length === 0) await rm(join(cwd, dir), { recursive: false });
+		if ((await readdir(join(cwd, dir))).length === 0) await rmdir(join(cwd, dir));
 	} catch {}
 }
 // src/project.ts

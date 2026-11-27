@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, rmdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { invokePayload, invokeScript } from './command.ts'
@@ -36,9 +36,13 @@ export async function generate(project: DetectedProject): Promise<void> {
   const dir = project.config.migrationsDir ?? 'src/migrations'
   const folderExists = await directoryExists(project.cwd, dir)
   const existing = folderExists ? await directoryNames(project.cwd, dir) : []
-  const first = existing.filter((name) => name !== 'index.ts' && name !== 'index.js').length === 0
+  const first = existing.filter((name) => isMigrationFile(name)).length === 0
 
   console.log('\nPreflight')
+  await refuseOtherStaged(
+    project.cwd,
+    'Unstage them (git restore --staged <file>) and rerun. Nothing has been written.',
+  )
   if (first) {
     info(
       `${dir} has no migrations yet, so this will be the project's initial migration: it creates every table the config defines.`,
@@ -145,9 +149,7 @@ export async function generate(project: DetectedProject): Promise<void> {
   if (createdFolder && created.length === 0) await removeIfEmpty(project.cwd, dir)
   if (code !== 0) halt('', code)
 
-  const sqlFiles = created.filter(
-    (file) => /\.(ts|js)$/.test(file) && !/^index\.(ts|js)$/.test(file),
-  )
+  const sqlFiles = created.filter((file) => isMigrationFile(file))
   if (sqlFiles.length === 0) {
     ok('No schema changes detected. Nothing to do.')
     return
@@ -184,12 +186,10 @@ async function commitMigration(
   options: { first: boolean },
 ): Promise<void> {
   console.log('\nCommit')
-  const staged = stagedFiles(project.cwd)
-  if ('error' in staged) halt(staged.error)
-  if (staged.length > 0) {
-    warn('Other files are already staged; the migration must be its own commit.')
-    halt('Unstage them (git restore --staged <file>) and rerun, or commit manually.')
-  }
+  await refuseOtherStaged(
+    project.cwd,
+    `The new files are already in ${dir}, uncommitted. Unstage the other files and commit this migration yourself. Do not rerun Generate; ${dir} is no longer clean.`,
+  )
 
   const paths = [...created.map((file) => `${dir}/${file}`), `${dir}/index.ts`, `${dir}/index.js`]
   const unique = [...new Set(paths)]
@@ -270,10 +270,23 @@ async function fileExists(cwd: string, file: string): Promise<boolean> {
   }
 }
 
+function isMigrationFile(name: string): boolean {
+  return !name.startsWith('.') && /\.(ts|js)$/.test(name) && !/^index\.(ts|js)$/.test(name)
+}
+
+async function refuseOtherStaged(cwd: string, next: string): Promise<void> {
+  const staged = stagedFiles(cwd)
+  if ('error' in staged) halt(staged.error)
+  if (staged.length === 0) return
+  warn('Other files are already staged; the migration must be its own commit.')
+  for (const file of staged) info(file)
+  halt(next)
+}
+
 async function removeIfEmpty(cwd: string, dir: string): Promise<void> {
   try {
     const entries = await readdir(join(cwd, dir))
-    if (entries.length === 0) await rm(join(cwd, dir), { recursive: false })
+    if (entries.length === 0) await rmdir(join(cwd, dir))
   } catch {
     // Leaving an empty folder behind is harmless.
   }
