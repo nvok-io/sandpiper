@@ -2,9 +2,21 @@ import { constants } from 'node:fs'
 import { access, readFile, stat } from 'node:fs/promises'
 import { delimiter, join, resolve } from 'node:path'
 
+import { parseSandpiperConfig } from './config.ts'
+import { ProjectError } from './errors.ts'
+
+import type { SandpiperConfig } from './config.ts'
+
 export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
 export type YarnMajor = 1 | 2
 export type ToolId = 'prisma' | 'drizzle' | 'payload' | 'supabase'
+
+export type PayloadAdapter =
+  | 'db-postgres'
+  | 'db-vercel-postgres'
+  | 'db-sqlite'
+  | 'db-d1-sqlite'
+  | 'db-mongodb'
 
 export type DetectedProject = {
   cwd: string
@@ -20,16 +32,19 @@ export type DetectedProject = {
   payloadVercelPostgres: boolean
   supabasePackage: boolean
   supabaseConfig: boolean
+  config: SandpiperConfig
+  adapters: PayloadAdapter[]
+  hasGenerateTypes: boolean
+  hasGenerateImportmap: boolean
 }
 
-export class ProjectError extends Error {
-  readonly exitCode = 1
-
-  constructor(message: string) {
-    super(message)
-    this.name = 'ProjectError'
-  }
-}
+const PAYLOAD_ADAPTERS = [
+  'db-postgres',
+  'db-vercel-postgres',
+  'db-sqlite',
+  'db-d1-sqlite',
+  'db-mongodb',
+] as const satisfies readonly PayloadAdapter[]
 
 const NPM_FALLBACK_WARNING = 'No packageManager field or lockfile found. Using npm.'
 
@@ -91,6 +106,7 @@ export async function loadProject(cwd: string): Promise<DetectedProject> {
   }
 
   const tools = TOOL_IDS.filter((tool) => detected.has(tool))
+  const adapters = PAYLOAD_ADAPTERS.filter((name) => dependencyNames.has(`@payloadcms/${name}`))
 
   return {
     cwd: root,
@@ -106,6 +122,10 @@ export async function loadProject(cwd: string): Promise<DetectedProject> {
     payloadVercelPostgres: dependencyNames.has('@payloadcms/db-vercel-postgres'),
     supabasePackage,
     supabaseConfig,
+    config: parseSandpiperConfig(manifest.sandpiper),
+    adapters,
+    hasGenerateTypes: readScript(scripts, 'generate:types') !== null,
+    hasGenerateImportmap: readScript(scripts, 'generate:importmap') !== null,
   }
 }
 
