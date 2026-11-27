@@ -23,5 +23,5 @@
       }
     }
   ],
-  "ignorePatterns": ["pnpm-lock.yaml", "bin/**"]
+  "ignorePatterns": ["pnpm-lock.yaml", "bin/**", "CHANGELOG.md"]
 }
