@@ -598,5 +598,6 @@ tag with the leading `v` removed. If that version is already on npm, the job fai
 publish. Otherwise it publishes that same tarball.
 
 `publishConfig.access` is `public`. Unscoped `sandpiper` is a different package already on npm.
-There is no `NPM_TOKEN`. Publish uses npm trusted publishing: `permissions.id-token: write`,
-workflow filename `publish.yml`, GitHub repository `nvok-io/sandpiper`.
+Publish uses npm trusted publishing: `permissions.id-token: write`, workflow filename `publish.yml`,
+GitHub repository `nvok-io/sandpiper`. The first publish uses the `NPM_TOKEN` repository secret, and
+later publishes drop that secret.

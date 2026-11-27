@@ -9,7 +9,8 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+  # Temporary: id-token is omitted so the first publish uses NPM_TOKEN.
+  # Restore `id-token: write` and drop that secret to use trusted publishing again.
 
 jobs:
   publish:
@@ -101,5 +102,21 @@ jobs:
           fi
 
       - name: Publish to npm
+        # Temporary for the first publish. Authenticate with the NPM_TOKEN
+        # repository secret via NODE_AUTH_TOKEN. Remove this token path
+        # afterward and use trusted publishing again (id-token: write, no secret).
         working-directory: ${{ runner.temp }}
-        run: npm publish "${{ steps.pack.outputs.tarball }}" --access public --registry https://registry.npmjs.org
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
+            echo "::error::NPM_TOKEN secret is empty. Refusing to publish."
+            exit 1
+          fi
+          # npm reads NODE_AUTH_TOKEN from this file. The secret value is not written here.
+          npmrc="$(mktemp)"
+          chmod 600 "$npmrc"
+          trap 'rm -f "$npmrc"' EXIT
+          printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
+          npm publish "${{ steps.pack.outputs.tarball }}" --access public --registry https://registry.npmjs.org --userconfig "$npmrc"
