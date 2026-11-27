@@ -1,0 +1,105 @@
+name: Publish
+
+# Cuts nothing. A person runs `pnpm release` locally, then `git push --follow-tags`.
+# This job only publishes the already-tagged commit.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check and build
+        run: pnpm check
+
+      - name: Pack the release tarball
+        id: pack
+        run: |
+          set -euo pipefail
+          # npm refuses every command whose prefix package.json pins pnpm in
+          # devEngines. Pack from the temp dir so that check does not apply.
+          cd "$RUNNER_TEMP"
+          filename="$(npm pack "$GITHUB_WORKSPACE" --json | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["filename"])')"
+          tarball="$RUNNER_TEMP/$filename"
+          test -f "$tarball"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+
+      - name: Install the tarball and require the tag version
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Refusing to publish ${GITHUB_REF}. Only v* tags are published."
+            exit 1
+          fi
+          expected="${GITHUB_REF_NAME#v}"
+          if [[ ! "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not a v<semver> version."
+            exit 1
+          fi
+
+          tarball="${{ steps.pack.outputs.tarball }}"
+          manifest="$(tar -xOzf "$tarball" package/package.json)"
+          packed_name="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["name"])' "$manifest")"
+          packed_version="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["version"])' "$manifest")"
+          if [[ "$packed_name" != "@nvok/sandpiper" || "$packed_version" != "$expected" ]]; then
+            echo "::error::Tarball is ${packed_name}@${packed_version}; expected @nvok/sandpiper@${expected}."
+            exit 1
+          fi
+
+          prefix="$(mktemp -d)"
+          npm install --global --prefix "$prefix" "$tarball"
+          bin="$prefix/bin/sandpiper"
+          if [[ ! -x "$bin" ]]; then
+            echo "::error::Installed package has no sandpiper binary at ${bin}."
+            exit 1
+          fi
+          "$bin" --help >/dev/null
+          reported="$("$bin" --version | tr -d '[:space:]')"
+          if [[ "$reported" != "$expected" ]]; then
+            echo "::error::sandpiper --version reported '${reported}'; tag ${GITHUB_REF_NAME} requires ${expected}."
+            exit 1
+          fi
+
+      - name: Refuse a version that is already on npm
+        run: |
+          set -euo pipefail
+          expected="${GITHUB_REF_NAME#v}"
+          if [[ ! "$expected" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} is not a v<semver> version."
+            exit 1
+          fi
+          status="$(curl -sS -o /tmp/npm-version.json -w '%{http_code}' "https://registry.npmjs.org/@nvok%2Fsandpiper/${expected}")"
+          if [[ "$status" == "200" ]]; then
+            echo "::error::@nvok/sandpiper@${expected} is already on npm. Refusing to publish."
+            exit 1
+          fi
+          if [[ "$status" != "404" ]]; then
+            echo "::error::Could not confirm @nvok/sandpiper@${expected} is unpublished (HTTP ${status}). Refusing to publish."
+            exit 1
+          fi
+
+      - name: Publish to npm
+        working-directory: ${{ runner.temp }}
+        run: npm publish "${{ steps.pack.outputs.tarball }}" --access public --registry https://registry.npmjs.org
