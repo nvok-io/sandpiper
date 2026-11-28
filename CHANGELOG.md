@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.1.4](https://github.com/nvok-io/sandpiper/compare/v1.1.3...v1.1.4) (2026-11-28)
+
+### Bug Fixes
+
+* fetch full history for the Codecov patch diff ([48d6b63](https://github.com/nvok-io/sandpiper/commit/48d6b635c49fba4d65e7be761ff7d5d1893caec5))
+
 ## [1.1.3](https://github.com/nvok-io/sandpiper/compare/v1.1.2...v1.1.3) (2026-11-28)
 
 ### Bug Fixes
