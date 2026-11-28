@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.1.9](https://github.com/nvok-io/sandpiper/compare/v1.1.8...v1.1.9) (2026-11-28)
+
+### Bug Fixes
+
+* hide database hosts and stop status from applying ([eb38cc1](https://github.com/nvok-io/sandpiper/commit/eb38cc124fa75b84ff15c75ac71aa72ab73a4e0d))
+* treat payload migrate with flag values as apply ([0dd29f8](https://github.com/nvok-io/sandpiper/commit/0dd29f8b112a3a6eb9239b119d68f86916f03860))
+
 ## [1.1.8](https://github.com/nvok-io/sandpiper/compare/v1.1.7...v1.1.8) (2026-11-28)
 
 ### Bug Fixes
