@@ -32,22 +32,39 @@ const SUPABASE_SCRIPT_WARNING =
 const NO_COMMAND =
   'No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.'
 
-// `payloadVercelPostgres` does not change argv: the caller sets DATABASE_URL, and for
-// Payload also DATABASE_URI and (when that flag is set) POSTGRES_URL, on the env passed
-// to executeCommand. The command line is not returned for display.
+// `payloadVercelPostgres` does not change argv. The caller sets DATABASE_URL, and for a
+// Payload child also DATABASE_URI and (when that flag is set) POSTGRES_URL, including
+// when the child is a user script. The command line is not returned for display.
 export function buildCommand(input: BuildCommandInput): BuiltCommand {
   const warnings: string[] = []
+  const effective = withoutPayloadApplyOnStatus(input)
 
-  if (input.script && supabaseScriptNeedsWarning(input)) {
+  if (effective.script && supabaseScriptNeedsWarning(effective)) {
     warnings.push(SUPABASE_SCRIPT_WARNING)
   }
 
-  const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings)
-  const argv = shouldWrapVarlock(input)
-    ? wrapVarlock(input.packageManager, input.yarnMajor, command)
+  const command = effective.script
+    ? scriptArgv(effective, effective.script)
+    : defaultArgv(effective, warnings)
+  const argv = shouldWrapVarlock(effective)
+    ? wrapVarlock(effective.packageManager, effective.yarnMajor, command)
     : command
 
   return { argv, warnings }
+}
+
+// Status must not apply migrations. A db:migrate or migrate script whose text is
+// `payload migrate` is the apply command, so Status runs migrate:status instead
+// and leaves the script text alone for Migrate.
+function withoutPayloadApplyOnStatus(input: BuildCommandInput): BuildCommandInput {
+  if (
+    input.action !== 'status' ||
+    input.script === null ||
+    !isPayloadApplyCommand(input.script.command)
+  ) {
+    return input
+  }
+  return { ...input, script: null, tool: 'payload' }
 }
 
 // A script that already names varlock is left alone. Payload loads varlock itself, so
@@ -70,6 +87,40 @@ function shouldWrapVarlock(input: BuildCommandInput): boolean {
 // do not count.
 function invokesPayload(command: string): boolean {
   return /(?:^|[^\w@-])payload(?=$|[^\w-])/.test(command)
+}
+
+// The apply command is the Payload CLI followed by `migrate`, not `migrate:status`
+// or `migrate:create`. Flags and a `--` separator between them do not change that.
+export function isPayloadApplyCommand(command: string): boolean {
+  if (typeof command !== 'string') return false
+  const tokens = command
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!
+    if (!isPayloadBinary(token)) continue
+    if (nextPayloadArgument(tokens, index + 1) === 'migrate') return true
+  }
+  return false
+}
+
+export function spawnsPayload(script: { command: string } | null, tool: ToolId | null): boolean {
+  if (script && invokesPayload(script.command)) return true
+  return script === null && tool === 'payload'
+}
+
+function isPayloadBinary(token: string): boolean {
+  return /(?:^|[^\w@-])payload$/.test(token)
+}
+
+function nextPayloadArgument(tokens: readonly string[], start: number): string | null {
+  for (let index = start; index < tokens.length; index += 1) {
+    const token = tokens[index]!
+    if (token === '--' || token.startsWith('-')) continue
+    return token
+  }
+  return null
 }
 
 function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {

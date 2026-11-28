@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildCommand, invokePayload, invokeScript } from '../src/command.ts'
+import {
+  buildCommand,
+  invokePayload,
+  invokeScript,
+  isPayloadApplyCommand,
+  spawnsPayload,
+} from '../src/command.ts'
 import { SECRET_URL } from './support/harness.ts'
 
 type CommandInput = Parameters<typeof buildCommand>[0]
@@ -279,6 +285,76 @@ describe('varlock wrapper', () => {
       expect(built.argv).not.toContain('varlock')
       expect(built.argv).toEqual(['pnpm', 'run', '--silent', 'db:migrate'])
     }
+  })
+
+  it('uses migrate:status for an apply script and still runs that script for migrate', () => {
+    const script = { name: 'db:migrate' as const, command: 'pnpm --silent payload migrate' }
+    const status = buildCommand(
+      input(pnpmManager(), {
+        script,
+        tool: null,
+        hasVarlock: true,
+        payloadScript: 'cross-env NODE_OPTIONS=--no-deprecation payload',
+        action: 'status',
+      }),
+    )
+    expect(status.argv).toEqual(['pnpm', 'run', '--silent', 'payload', '--', 'migrate:status'])
+    expect(status.warnings).toEqual([])
+
+    const binary = buildCommand(
+      input(pnpmManager(), {
+        script: { name: 'migrate', command: 'payload migrate' },
+        tool: null,
+        action: 'status',
+      }),
+    )
+    expect(binary.argv).toEqual(['pnpm', 'exec', '--', 'payload', 'migrate:status'])
+
+    const migrate = buildCommand(
+      input(pnpmManager(), {
+        script,
+        tool: null,
+        hasVarlock: true,
+        action: 'migrate',
+      }),
+    )
+    expect(migrate.argv).toEqual(['pnpm', 'run', '--silent', 'db:migrate'])
+    expect(migrate.argv).not.toContain('varlock')
+  })
+
+  it.each([
+    'payload migrate',
+    'pnpm --silent payload migrate',
+    'cross-env NODE_OPTIONS=--no-deprecation payload migrate',
+    'pnpm run payload -- migrate',
+    './node_modules/.bin/payload migrate',
+    'payload migrate --force-accept-warning',
+    'payload --disable-transpile migrate',
+    'echo payload && payload migrate',
+  ])('treats %s as the Payload apply command', (command) => {
+    expect(isPayloadApplyCommand(command)).toBe(true)
+  })
+
+  it.each([
+    '',
+    '   ',
+    'payload migrate:status',
+    'payload migrate:create name',
+    'payload migrate:fresh',
+    'echo migrate',
+    'my-payload migrate',
+    'node @payloadcms/db-postgres',
+    'node .bin/payload',
+  ])('does not treat %s as the Payload apply command', (command) => {
+    expect(isPayloadApplyCommand(command)).toBe(false)
+  })
+
+  it('sets Payload URL variables for a payload child, including a script', () => {
+    expect(spawnsPayload({ command: 'pnpm --silent payload migrate' }, null)).toBe(true)
+    expect(spawnsPayload({ command: 'payload migrate:status' }, null)).toBe(true)
+    expect(spawnsPayload(null, 'payload')).toBe(true)
+    expect(spawnsPayload({ command: 'echo migrate' }, 'payload')).toBe(false)
+    expect(spawnsPayload(null, 'prisma')).toBe(false)
   })
 
   it('still wraps a payload project script that does not invoke payload', () => {

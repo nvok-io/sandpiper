@@ -1,5 +1,5 @@
-// A database URL is never printed. Callers show this form: scheme, host, port, and
-// database name. Userinfo and query strings stay off the terminal.
+// Kept for callers that compare a URI without showing it. The terminal never
+// prints this form, and it never prints the resolved URL.
 export function maskUri(uri: string): string {
   if (uri.startsWith('file:')) return sanitizeDisplay(uri, 200)
   try {
@@ -11,30 +11,18 @@ export function maskUri(uri: string): string {
   }
 }
 
-// Scheme, host, port, and database name. Shown only when that string is not the
-// resolved URL, so a value with nothing to strip is never written to the terminal.
-export function revealableHost(url: string, masked = maskUri(url)): string | null {
-  if (!masked || masked === '(unparseable URI)' || masked === url) return null
-  if (url.length > 0 && masked.includes(url)) return null
-  return masked
-}
-
-export function connectionLine(dbEnvVar: string, url: string, key: string): string {
-  const host = revealableHost(url)
-  if (host) return `${dbEnvVar} = ${host} (from ${key})`
+export function connectionLine(dbEnvVar: string, key: string): string {
   return `${dbEnvVar} (from ${key})`
 }
 
-export function statusClosing(label: string, url: string): string {
-  const host = revealableHost(url)
-  if (host) return `That was ${label} at ${host}.`
+export function statusClosing(label: string): string {
   return `That was ${label}.`
 }
 
 const HIDDEN_HOST = '(not shown)'
 
-export function loggedHost(url: string): string {
-  return revealableHost(url) ?? HIDDEN_HOST
+export function loggedHost(): string {
+  return HIDDEN_HOST
 }
 
 // The check is the host, not the variable name. A pooled host stored under an
@@ -48,11 +36,7 @@ export function poolerWarning(uri: string): string | null {
     return null
   }
   if (!/-pooler\b|pooler\./i.test(hostname)) return null
-  const host = revealableHost(uri)
-  if (!host) {
-    return 'The selected URL looks like a pooled connection. Migrations should use the unpooled URL.'
-  }
-  return `${host} looks like a pooled connection. Migrations should use the unpooled URL.`
+  return 'The selected URL looks like a pooled connection. Migrations should use the unpooled URL.'
 }
 
 export function sanitizeDisplay(text: string, max = 240): string {
@@ -75,7 +59,7 @@ export function redactUrls(text: string): string {
       if (/^op:\/\//i.test(trimmed) || /^file:/i.test(trimmed)) {
         return `${sanitizeDisplay(trimmed, 180)}${suffix}`
       }
-      return `${maskUri(trimmed)}${suffix}`
+      return `[redacted]${suffix}`
     })
     .replace(/[^\s:/]+:[^@\s/]+@[^\s/]+/g, '[redacted]')
 }
