@@ -133,7 +133,7 @@ export function recordApply(input: {
       const found = fetchPullRequest(input.cwd, branch, 'number')
       if (!found.pr) {
         console.log(
-          `Not recorded: ${found.unavailable ?? 'no pull request'}. Paste the line above into the pull request.`,
+          `Not recorded: ${found.unavailable!}. Paste the line above into the pull request.`,
         )
         return
       }
@@ -158,7 +158,7 @@ export function recordApply(input: {
     }
     console.log(`Recorded on PR #${number}.`)
   } catch {
-    if (line) console.log('Could not record the apply. Paste the line above into the pull request.')
+    console.log('Could not record the apply. Paste the line above into the pull request.')
   }
 }
 

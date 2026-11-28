@@ -8,7 +8,7 @@ import { isInside } from './config.ts'
 import { EnvError } from './errors.ts'
 import { maskUri, redactUrls, sanitizeDisplay } from './mask.ts'
 
-import type { SandpiperConfig } from './config.ts'
+import type { SandpiperConfig, TargetSpec } from './config.ts'
 
 export type Classified =
   | { kind: 'op'; ref: string }
@@ -87,7 +87,7 @@ export function parseSchema(text: string): ParsedSchema {
     throw new EnvError('The schema file has too many lines.', 1)
   }
   for (let index = 0; index < lines.length; index += 1) {
-    const line = (lines[index] ?? '').trim()
+    const line = lines[index]!.trim()
     if (!line) {
       pending = []
       continue
@@ -168,8 +168,9 @@ export function discoverTargets(input: {
 }): { targets: Target[]; warnings: string[] } {
   const schema = input.schemaText ? parseSchema(input.schemaText) : emptySchema()
   const warnings: string[] = []
-  const targets = input.config.targets
-    ? explicitTargets(input, schema, warnings)
+  const specs = input.config.targets
+  const targets = specs
+    ? explicitTargets(input, schema, warnings, specs)
     : conventionTargets(input, schema, warnings)
   for (const target of targets) {
     target.extras = extrasFor(target.token, input, schema)
@@ -219,7 +220,7 @@ export async function resolveTarget(
   const files = needsFile ? await envFileContext(cwd, schemaFile) : null
   const url =
     target.value.kind === 'envfile'
-      ? await requireFromEnvFiles(requiredFiles(files, target.key), target.key, schemaFile)
+      ? await requireFromEnvFiles(files as EnvFiles, target.key, schemaFile)
       : await resolveClassified(target.value, target.key)
   const extras: Record<string, string> = {}
   for (const extra of target.extras) {
@@ -236,7 +237,7 @@ export async function resolveTarget(
       continue
     }
     if (extra.value.kind === 'envfile') {
-      const picked = await readFromEnvFiles(requiredFiles(files, extra.key), extra.key)
+      const picked = await readFromEnvFiles(files as EnvFiles, extra.key)
       if (!picked) {
         warnings.push(
           `No ${extra.key} in ${schemaFile} or an env file; the project's own ${extra.name} will be used.`,
@@ -265,16 +266,15 @@ export function shownSecret(value: Resolvable): string {
 }
 
 function explicitTargets(
-  input: { config: SandpiperConfig; env: NodeJS.ProcessEnv },
+  input: { env: NodeJS.ProcessEnv },
   schema: ParsedSchema,
   warnings: string[],
+  specs: Record<string, TargetSpec>,
 ): Target[] {
   const targets: Target[] = []
-  const specs = input.config.targets
-  if (!specs) return targets
   for (const [label, spec] of Object.entries(specs)) {
     const token = tokenFromLabel(label)
-    const resolved = resolveKey(spec.key, input.env, schema, warnings, { blockMessage: true })
+    const resolved = resolveKey(spec.key, input.env, schema, warnings)
     if (!resolved) {
       warnings.push(`${spec.key} (named in package.json but not usable)`)
       continue
@@ -361,18 +361,17 @@ function choosePair(
   bare: boolean
 } | null {
   if (unpooledKey) {
-    const resolved = resolveKey(unpooledKey, env, schema, warnings, { blockMessage: true })
+    const resolved = resolveKey(unpooledKey, env, schema, warnings)
     if (resolved && isResolvable(resolved.value)) {
       return { key: unpooledKey, value: resolved.value, sensitive: resolved.sensitive, bare: false }
     }
   }
   if (bareKey) {
-    const resolved = resolveKey(bareKey, env, schema, warnings, { blockMessage: true })
+    const resolved = resolveKey(bareKey, env, schema, warnings)
     if (resolved && isResolvable(resolved.value)) {
       return { key: bareKey, value: resolved.value, sensitive: resolved.sensitive, bare: true }
     }
   }
-  if (!unpooledKey && !bareKey) return null
   warnings.push(
     `${labelFromToken(token)} (${unpooledKey ?? bareKey} is not a URI or an op:// reference)`,
   )
@@ -384,7 +383,6 @@ function resolveKey(
   env: NodeJS.ProcessEnv,
   schema: ParsedSchema,
   warnings: string[],
-  options: { blockMessage: boolean },
 ): { value: Classified; sensitive: boolean | null } | null {
   const item = schema.items.get(key)
   const sensitive = item ? itemIsSensitive(item, schema.defaultSensitive) : null
@@ -394,11 +392,9 @@ function resolveKey(
     if (classified.kind === 'op' || classified.kind === 'literal') {
       return { value: classified, sensitive }
     }
-    if (options.blockMessage) {
-      warnings.push(
-        `${key} is set in the environment but is not a URI or an op:// reference, so it was skipped.`,
-      )
-    }
+    warnings.push(
+      `${key} is set in the environment but is not a URI or an op:// reference, so it was skipped.`,
+    )
     return { value: { kind: 'unsupported' }, sensitive }
   }
   if (!item) return null
@@ -500,11 +496,6 @@ function isResolvable(value: Classified): value is Resolvable {
   return value.kind === 'op' || value.kind === 'literal' || value.kind === 'envfile'
 }
 
-function requiredFiles(files: EnvFiles | null, key: string): EnvFiles {
-  if (files) return files
-  throw new EnvError(`Could not read an env file for ${key}.`, 1)
-}
-
 async function requireFromEnvFiles(
   files: EnvFiles,
   key: string,
@@ -575,12 +566,8 @@ async function readOneKey(
   fileName: string,
   key: string,
 ): Promise<string | undefined> {
-  if (!isEnvFileName(fileName)) throw new EnvError('The env file name is not usable.', 1)
   if (!ENV_KEY.test(key)) throw new EnvError('The environment variable name is not usable.', 1)
   const absolute = resolve(directory, fileName)
-  if (!isInside(projectRoot, absolute)) {
-    throw new EnvError(`${fileName} must stay inside the project.`, 1)
-  }
   let real = absolute
   try {
     real = await realpath(absolute)
@@ -705,9 +692,8 @@ function currentEnvDecorator(header: string): EnvFlag | null {
 }
 
 function headerText(text: string): string {
-  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
   const lines: string[] = []
-  for (const line of source.split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim()
     if (trimmed && !trimmed.startsWith('#')) break
     lines.push(line)
@@ -737,9 +723,6 @@ async function readProjectText(
   absolute: string,
   label: string,
 ): Promise<string | null> {
-  if (!isInside(projectRoot, absolute)) {
-    throw new EnvError(`${label} must stay inside the project.`, 1)
-  }
   let real = absolute
   try {
     real = await realpath(absolute)
@@ -763,13 +746,7 @@ async function readProjectText(
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
-function isEnvFileName(fileName: string): boolean {
-  if (fileName === '.env' || fileName === '.env.local') return true
-  return /^\.env\.([A-Za-z0-9][A-Za-z0-9_-]{0,40})(\.local)?$/.test(fileName)
-}
-
 function lookedIn(names: readonly string[]): string {
-  if (names.length <= 1) return names[0] ?? '.env'
   if (names.length === 2) return `${names[0]} or ${names[1]}`
   const last = names[names.length - 1]
   return `${names.slice(0, -1).join(', ')}, or ${last}`

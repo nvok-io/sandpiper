@@ -169,10 +169,7 @@ function spawnCommand(
   env: NodeJS.ProcessEnv,
   mode: 'inherit' | 'pipe' = 'inherit',
 ): ReturnType<typeof spawn> {
-  const file = argv[0]
-  if (!file) {
-    throw new Error('No command to run.')
-  }
+  const file = argv[0]!
 
   // Package-manager shims on Windows are `.cmd` files, which CreateProcess will not run.
   // Quote every argument ourselves and pass one command string so Node does not concatenate

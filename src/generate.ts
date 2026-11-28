@@ -239,7 +239,8 @@ async function commitMigration(
 }
 
 async function requiredName(value: string, fallback: string): Promise<string> {
-  return (await optionalName(value || fallback)) ?? fallback
+  // `fallback` is a non-empty name, so optionalName does not return null.
+  return (await optionalName(value || fallback))!
 }
 
 async function optionalName(value: string): Promise<string | null> {

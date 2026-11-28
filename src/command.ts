@@ -229,8 +229,6 @@ function wrapVarlock(
       return yarnArgv(yarnMajor, ['run', 'varlock', 'run', '--', ...command])
     case 'bun':
       return ['bunx', 'varlock', 'run', '--', ...command]
-    default:
-      return assertNever(packageManager)
   }
 }
 

@@ -116,15 +116,14 @@ async function runFlow(): Promise<void> {
 
 function effectiveTool(project: DetectedProject, selected: ToolId | null): ToolId | null {
   if (!project.script) return selected
-  if (project.tools.length === 1) return project.tools[0] ?? null
+  if (project.tools.length === 1) return project.tools[0]!
   return null
 }
 
 async function selectTool(project: DetectedProject): Promise<ToolId | null> {
   if (project.script) return null
   if (project.tools.length === 1) {
-    const only = project.tools[0]
-    if (!only) halt(NO_COMMAND)
+    const only = project.tools[0]!
     warn(defaultCommandWarning(only))
     return only
   }
