@@ -1,8 +1,24 @@
 <p align="center">
-  <img src="assets/sandpiper-icon.png" alt="Sandpiper icon" width="160">
+  <img src="assets/sandpiper-icon.svg" alt="Sandpiper icon" width="200">
 </p>
 
-# sandpiper
+<h1 align="center">
+  sandpiper
+</h1>
+
+<p align="center">
+  Interactive CLI to generate, check, and run database migrations.
+</p>
+
+<p align="center">
+  Get started with sandpiper by running <code>pnpm add -D @nvok/sandpiper</code>
+</p>
+
+<div align="center">
+
+[![PRs-Welcome][contribute-image]][contribute-url] [![NPM version][npm-image]][npm-url] [![Downloads][downloads-image]][npm-url] [![GitHub Actions Workflow Status][build-image]][build-url] [![Test coverage][coverage-image]][coverage-url]
+
+</div>
 
 An interactive, human-only migration flow for Node.js projects. Named after the Arctic sandpipers,
 the small long-winged shorebirds that breed on the tundra. A sandpiper's bill is short or slightly
@@ -600,3 +616,13 @@ publish. Otherwise it publishes that same tarball.
 `publishConfig.access` is `public`. Unscoped `sandpiper` is a different package already on npm.
 There is no `NPM_TOKEN`. Publish uses npm trusted publishing: `permissions.id-token: write`,
 workflow filename `publish.yml`, GitHub repository `nvok-io/sandpiper`, environment `Release`.
+
+[contribute-image]: https://img.shields.io/badge/PRs-welcome-blue.svg
+[contribute-url]: https://github.com/nvok-io/sandpiper/blob/main/CONTRIBUTING.md
+[npm-image]: https://img.shields.io/npm/v/@nvok/sandpiper?logo=npm&color=BB8862&logoColor=BB8862
+[downloads-image]: https://img.shields.io/npm/dm/@nvok/sandpiper?color=BB8862&logoColor=BB8862
+[npm-url]: https://www.npmjs.com/package/@nvok/sandpiper
+[build-image]: https://img.shields.io/github/actions/workflow/status/nvok-io/sandpiper/publish.yml?logo=github
+[build-url]: https://github.com/nvok-io/sandpiper/actions/workflows/publish.yml
+[coverage-image]: https://codecov.io/gh/nvok-io/sandpiper/branch/main/graph/badge.svg
+[coverage-url]: https://app.codecov.io/gh/nvok-io/sandpiper
