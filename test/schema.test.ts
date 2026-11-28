@@ -220,6 +220,7 @@ describe('shownSecret and shell overrides', () => {
     expect(shownSecret({ kind: 'op', ref: OP_REF })).toBe(OP_REF)
     expect(shownSecret({ kind: 'envfile' })).toBe('(env file)')
     expect(shownSecret({ kind: 'literal', value: SECRET_URL })).toBe(MASKED_URL)
+    expect(shownSecret({ kind: 'literal', value: 'postgresql://db.example/app' })).toBe('(set)')
   })
 
   it('warns with a masked host or a sanitized op reference and does not clear the variable', () => {
@@ -233,6 +234,11 @@ describe('shownSecret and shell overrides', () => {
     const reference = shellOverrideWarnings('DATABASE_URL', '.env.schema', { DATABASE_URL: OP_REF })
     expect(reference[0]).toContain(OP_REF)
     expect(reference[0]).not.toContain('(unparseable URI)')
+    const bare = shellOverrideWarnings('DATABASE_URL', '.env.schema', {
+      DATABASE_URL: 'postgresql://db.example/app',
+    })
+    expect(bare[0]).not.toContain('postgresql://db.example/app')
+    expect(bare[0]).toContain('DATABASE_URL is set in this shell.')
   })
 })
 

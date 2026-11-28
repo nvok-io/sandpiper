@@ -262,27 +262,37 @@ describe('varlock wrapper', () => {
     }
   })
 
-  it('wraps a user script in a Payload project when the body does not mention varlock', () => {
-    const built = buildCommand(
-      input(pnpmManager(), {
-        hasVarlock: true,
-        tool: 'payload',
-        script: { name: 'db:migrate', command: 'payload migrate' },
-        action: 'migrate',
-      }),
-    )
-    expect(built.argv).toEqual([
-      'pnpm',
-      'exec',
-      '--',
-      'varlock',
-      'run',
-      '--',
-      'pnpm',
-      'run',
-      '--silent',
-      'db:migrate',
-    ])
+  it('does not wrap a user script that invokes payload', () => {
+    for (const command of [
+      'payload migrate',
+      'pnpm --silent payload migrate',
+      'node .bin/payload',
+    ]) {
+      const built = buildCommand(
+        input(pnpmManager(), {
+          hasVarlock: true,
+          tool: 'payload',
+          script: { name: 'db:migrate', command },
+          action: 'migrate',
+        }),
+      )
+      expect(built.argv).not.toContain('varlock')
+      expect(built.argv).toEqual(['pnpm', 'run', '--silent', 'db:migrate'])
+    }
+  })
+
+  it('still wraps a payload project script that does not invoke payload', () => {
+    for (const command of ['echo migrate', 'node @payloadcms/db-postgres', 'my-payload migrate']) {
+      const built = buildCommand(
+        input(pnpmManager(), {
+          hasVarlock: true,
+          tool: 'payload',
+          script: { name: 'db:migrate', command },
+          action: 'migrate',
+        }),
+      )
+      expect(built.argv.slice(0, 6)).toEqual(['pnpm', 'exec', '--', 'varlock', 'run', '--'])
+    }
   })
 })
 

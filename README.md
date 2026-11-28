@@ -130,12 +130,13 @@ A read-only smoke test.
 1. Pick a target. The menu shows an `op://` reference as that reference, and a literal URI already
    masked.
 2. Resolve only that target. See [Resolving a target](#resolving-a-target).
-3. Print the variable Sandpiper will set, and the masked host. See [Masked host](#masked-host).
+3. Print the variable Sandpiper will set. When the masked host is not the resolved URL, print that
+   host too. See [Masked host](#masked-host).
 4. Run the tool's status command. The child's own output is the record. Sandpiper does not print the
    command.
 5. For Payload, also read `payload_migrations`. Warn when the database is push-managed, or has run a
    migration this checkout does not have. Status lists those names and does not stop.
-6. Repeat which target and host it talked to.
+6. Repeat which target it talked to, and the masked host when that host is not the URL.
 
 Run it once per project against staging after adopting the tool. If the host it prints is the
 staging host, the override reaches the database Migrate will use.
@@ -161,8 +162,8 @@ Migrate applies the tool's pending migrations. It does not roll a migration back
    production. Other targets do not ask this question.
 4. **Merge gate**, for Production and any target flagged `requiresMerge`. This runs before that
    target's secret is resolved. See [The merge gate](#the-merge-gate).
-5. **Resolve** the chosen target and print the masked host. A host that looks like a pooler warns.
-   See [Pooler hosts](#pooler-hosts).
+5. **Resolve** the chosen target and print the variable Sandpiper will set. Print the masked host
+   when it is not the URL. A host that looks like a pooler warns. See [Pooler hosts](#pooler-hosts).
 6. **Nothing pending.** For Payload, Prisma, and the Supabase CLI, Sandpiper reads that tool's
    status first. No pending rows means the target is up to date, and the migrate command does not
    run. If that status cannot be read, Migrate refuses. It does not apply blind. Drizzle has no
@@ -216,10 +217,14 @@ The URL in a default command's arguments is never printed. Payload's default com
 
 When the project depends on `varlock` (`dependencies`, `devDependencies`, or
 `optionalDependencies`), a script that does not mention `varlock` is wrapped in `varlock run`. A
-script that already mentions `varlock` is left alone. Payload's default command is the exception: it
-is not wrapped, whether it is the project's `payload` script or the `payload` binary. Payload loads
-varlock itself, and an outer `varlock run` makes that integration throw. A user `db:migrate` or
-`migrate` script in a Payload project is still wrapped when that script does not mention `varlock`.
+script that already mentions `varlock` is left alone. Payload is the other exception. Its default
+command is not wrapped, whether it is the project's `payload` script or the `payload` binary. A user
+`db:migrate` or `migrate` script is also left unwrapped when the script invokes the `payload` CLI.
+Payload loads varlock itself. An outer `varlock run` sets `__VARLOCK_ENV`, Payload's env loader then
+calls that integration again on a parent directory, and the integration throws
+`root directory changed`. A script that does not invoke `payload` is still wrapped when it does not
+mention `varlock`. Sandpiper removes `__VARLOCK_ENV` from the child environment so a value already
+in the shell cannot take that path.
 
 The package manager is the target project's: the `packageManager` field, otherwise the lockfile in
 the working directory (`pnpm-lock.yaml`, then `bun.lock` or `bun.lockb`, then `yarn.lock`, then
@@ -253,13 +258,18 @@ latest JSON snapshot in the migrations folder.
 
 ## Masked host
 
-Before status, and again before migrate runs, Sandpiper prints the variable it will set and a masked
-URI: scheme, host, port, and database name. The user and the password are removed. A `file:` URI is
-shown as-is, because a SQLite path has no credentials. An unparseable value is shown as
-`(unparseable URI)`.
+Before status, and again before migrate runs, Sandpiper prints the variable it will set. When the
+resolved URL has a user, a password, or a query string, it also prints a masked host: scheme, host,
+port, and database name. That host is not the URL. When masking removes nothing, the line names the
+variable and where it came from, and it does not print the value. A `file:` URI and an unparseable
+value are not printed on this line. The user and the password are never printed.
+
+Status ends with `That was <label> at <masked host>.` when that host is not the URL, and
+`That was <label>.` when it is.
 
 In the target menu, a secret still stored as `op://` is shown as that reference. A literal URI is
-shown already masked.
+shown already masked, or as `(set)` when the masked form would be the URL itself. A blank schema
+value is shown as `(env file)`.
 
 ## Resolving a target
 
