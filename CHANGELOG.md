@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.1.3](https://github.com/nvok-io/sandpiper/compare/v1.1.2...v1.1.3) (2026-11-28)
+
+### Bug Fixes
+
+* restore npm trusted publishing ([9513de6](https://github.com/nvok-io/sandpiper/commit/9513de6e8a2f1d786829ad77d4711b99ca9fd0f8))
+
 ## [1.1.2](https://github.com/nvok-io/sandpiper/compare/v1.1.1...v1.1.2) (2026-11-27)
 
 ## [1.1.1](https://github.com/nvok-io/sandpiper/compare/v1.1.0...v1.1.1) (2026-11-27)
