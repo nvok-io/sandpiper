@@ -1,6 +1,6 @@
 {
   "name": "@nvok/sandpiper",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Run database migrations from your local machine against the environment you choose.",
   "keywords": [
     "cli",

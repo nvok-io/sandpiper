@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.1.8](https://github.com/nvok-io/sandpiper/compare/v1.1.7...v1.1.8) (2026-11-28)
+
+### Bug Fixes
+
+* keep resolved database URLs off the terminal ([8edc594](https://github.com/nvok-io/sandpiper/commit/8edc594db50b390e96cb2d64ae9443ddaf4f5eeb))
+* record (not shown) in the apply log ([449710b](https://github.com/nvok-io/sandpiper/commit/449710b1931789e15e7d8fd836b27e44c6c8c912))
+
 ## [1.1.7](https://github.com/nvok-io/sandpiper/compare/v1.1.6...v1.1.7) (2026-11-28)
 
 ## [1.1.6](https://github.com/nvok-io/sandpiper/compare/v1.1.5...v1.1.6) (2026-11-28)
