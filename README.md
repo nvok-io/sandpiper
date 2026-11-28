@@ -4,6 +4,8 @@
 
 # sandpiper
 
+[![Test coverage][coverage-image]][coverage-url]
+
 An interactive, human-only migration flow for Node.js projects. Named after the Arctic sandpipers,
 the small long-winged shorebirds that breed on the tundra. A sandpiper's bill is short or slightly
 drooped, and its legs are dark. A godwit's bill is very long and slightly upturned.
@@ -538,16 +540,18 @@ Pass CLI arguments after the script name, for example `pnpm dev --help`. pnpm is
 
 ### Scripts
 
-| Script           | What it does                                                 |
-| ---------------- | ------------------------------------------------------------ |
-| `pnpm dev`       | Runs `src/index.ts` directly with Node.js type stripping     |
-| `pnpm build`     | Bundles the CLI into `bin/sandpiper.mjs` with tsdown         |
-| `pnpm start`     | Runs the built CLI                                           |
-| `pnpm lint`      | Lints with Oxlint (`pnpm lint:fix` applies fixes)            |
-| `pnpm format`    | Formats with Oxfmt (`pnpm format:check` only reports)        |
-| `pnpm typecheck` | Type-checks with `tsc --noEmit`                              |
-| `pnpm check`     | Verification gate: lint, format check, typecheck, then build |
-| `pnpm release`   | Bumps the version, updates `CHANGELOG.md`, commits, and tags |
+| Script               | What it does                                                           |
+| -------------------- | ---------------------------------------------------------------------- |
+| `pnpm dev`           | Runs `src/index.ts` directly with Node.js type stripping               |
+| `pnpm build`         | Bundles the CLI into `bin/sandpiper.mjs` with tsdown                   |
+| `pnpm start`         | Runs the built CLI                                                     |
+| `pnpm lint`          | Lints with Oxlint (`pnpm lint:fix` applies fixes)                      |
+| `pnpm format`        | Formats with Oxfmt (`pnpm format:check` only reports)                  |
+| `pnpm typecheck`     | Type-checks with `tsc --noEmit`                                        |
+| `pnpm test`          | Runs the test suite once with Vitest                                   |
+| `pnpm test:coverage` | Runs the suite with V8 coverage and writes `coverage/lcov.info`        |
+| `pnpm check`         | Verification gate: lint, format check, typecheck, coverage, then build |
+| `pnpm release`       | Bumps the version, updates `CHANGELOG.md`, commits, and tags           |
 
 `pnpm check` is the verification gate. Run it before pushing.
 
@@ -600,3 +604,6 @@ publish. Otherwise it publishes that same tarball.
 `publishConfig.access` is `public`. Unscoped `sandpiper` is a different package already on npm.
 There is no `NPM_TOKEN`. Publish uses npm trusted publishing: `permissions.id-token: write`,
 workflow filename `publish.yml`, GitHub repository `nvok-io/sandpiper`, environment `Release`.
+
+[coverage-image]: https://codecov.io/gh/nvok-io/sandpiper/branch/main/graph/badge.svg
+[coverage-url]: https://app.codecov.io/gh/nvok-io/sandpiper
