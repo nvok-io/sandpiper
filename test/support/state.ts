@@ -12,14 +12,21 @@ export type SpawnCall = {
 }
 
 export type SpawnResult = {
-  status?: number
+  status?: number | null
   signal?: NodeJS.Signals | null
   stdout?: string | Buffer
   stderr?: string
   errorEvent?: Error
-  spawnThrow?: Error
+  spawnThrow?: unknown
   missingPipes?: boolean
   stdoutBytes?: number
+  stdoutChunks?: ReadonlyArray<string | Buffer>
+  /** Emit close after error so a second finish sees the command already settled. */
+  followWithClose?: boolean
+  /** Emit close before error so finish itself is entered twice. */
+  closeFirst?: boolean
+  /** Emit close with a null status and no signal. */
+  nullStatus?: boolean
 }
 
 export type SyncCall = {
@@ -29,11 +36,15 @@ export type SyncCall = {
 }
 
 export type SyncResult = {
-  status?: number
-  stdout?: string
-  stderr?: string
-  error?: NodeJS.ErrnoException
+  status?: number | null
+  stdout?: string | null
+  stderr?: string | null
+  error?: unknown
   signal?: NodeJS.Signals | null
+  /** Replaces stdout when the child result is not a string. */
+  stdoutValue?: unknown
+  /** Replaces stderr when the child result is not a string. */
+  stderrValue?: unknown
 }
 
 export type AskedPrompt = {
@@ -156,18 +167,30 @@ export function handleSpawn(args: readonly unknown[]): EventEmitter {
   child.kill = () => true
 
   queueMicrotask(() => {
-    if (result.errorEvent) {
+    const signal = result.signal ?? null
+    const status = result.nullStatus ? null : (result.status ?? 0)
+    const emitClose = () => {
+      child.emit('close', signal ? null : status, signal)
+    }
+    if (result.errorEvent && result.closeFirst) {
+      emitClose()
       child.emit('error', result.errorEvent)
       return
     }
-    if (child.stdout && result.stdoutBytes) {
+    if (result.errorEvent) {
+      child.emit('error', result.errorEvent)
+      if (result.followWithClose) emitClose()
+      return
+    }
+    if (child.stdout && result.stdoutChunks) {
+      for (const chunk of result.stdoutChunks) child.stdout.write(chunk)
+    } else if (child.stdout && result.stdoutBytes) {
       child.stdout.write(Buffer.alloc(result.stdoutBytes, 0x61))
     } else if (child.stdout && result.stdout) {
       child.stdout.write(result.stdout)
     }
     if (child.stderr && result.stderr) child.stderr.write(result.stderr)
-    const signal = result.signal ?? null
-    child.emit('close', signal ? null : (result.status ?? 0), signal)
+    emitClose()
   })
   return child
 }
@@ -186,31 +209,43 @@ export function handleSpawnSync(
   const argv = Array.isArray(args[1]) ? args[1].map(String) : []
   const options = (args[2] ?? {}) as SpawnSyncOptions
   const state = registry()
-  state.syncCalls.push({
+  const call = {
     file,
     args: argv,
     cwd: options.cwd === undefined ? undefined : String(options.cwd),
-  })
-  if (file === 'git') return actual(file, argv, options) as SpawnSyncReturns<string>
+  }
+  state.syncCalls.push(call)
+  const injected = state.syncHandler?.(call)
+  if (file === 'git' && injected === undefined) {
+    return actual(file, argv, options) as SpawnSyncReturns<string>
+  }
 
-  const result = state.syncHandler?.({
-    file,
-    args: argv,
-    cwd: options.cwd ? String(options.cwd) : undefined,
-  }) ?? {
+  const result = injected ?? {
     status: 0,
     stdout: '',
     stderr: '',
   }
+  const stdout =
+    result.stdoutValue !== undefined
+      ? result.stdoutValue
+      : result.stdout === undefined
+        ? ''
+        : result.stdout
+  const stderr =
+    result.stderrValue !== undefined
+      ? result.stderrValue
+      : result.stderr === undefined
+        ? ''
+        : result.stderr
   return {
     pid: 1,
-    output: [null, result.stdout ?? '', result.stderr ?? ''],
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-    status: result.error ? null : (result.status ?? 0),
+    output: [null, stdout, stderr],
+    stdout,
+    stderr,
+    status: result.error ? null : result.status === undefined ? 0 : result.status,
     signal: result.signal ?? null,
     error: result.error,
-  }
+  } as SpawnSyncReturns<string>
 }
 
 type PromptQuestion = {
