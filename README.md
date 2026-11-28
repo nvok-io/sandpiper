@@ -18,7 +18,8 @@
 
 [![PRs-Welcome][contribute-image]][contribute-url] [![NPM version][npm-image]][npm-url]
 [![Downloads][downloads-image]][npm-url] [![GitHub Actions Workflow Status][build-image]][build-url]
-[![Test coverage][coverage-image]][coverage-url]
+[![Test coverage][coverage-image]][coverage-url] ![Size][size-image]
+
 
 </div>
 
@@ -623,11 +624,12 @@ workflow filename `publish.yml`, GitHub repository `nvok-io/sandpiper`, environm
 
 [contribute-image]: https://img.shields.io/badge/PRs-welcome-blue.svg
 [contribute-url]: https://github.com/nvok-io/sandpiper/blob/main/CONTRIBUTING.md
-[npm-image]: https://img.shields.io/npm/v/@nvok/sandpiper?logo=npm&color=BB8862&logoColor=BB8862
-[downloads-image]: https://img.shields.io/npm/dm/@nvok/sandpiper?color=BB8862&logoColor=BB8862
+[npm-image]: https://img.shields.io/npm/v/@nvok/sandpiper?logo=npm
+[downloads-image]: https://img.shields.io/npm/dm/@nvok/sandpiper
 [npm-url]: https://www.npmjs.com/package/@nvok/sandpiper
 [build-image]:
   https://img.shields.io/github/actions/workflow/status/nvok-io/sandpiper/publish.yml?logo=github
 [build-url]: https://github.com/nvok-io/sandpiper/actions/workflows/publish.yml
 [coverage-image]: https://codecov.io/gh/nvok-io/sandpiper/branch/main/graph/badge.svg
 [coverage-url]: https://app.codecov.io/gh/nvok-io/sandpiper
+[size-image]: https://img.shields.io/github/size/nvok-io/sandpiper/bin%2Fsandpiper.mjs
