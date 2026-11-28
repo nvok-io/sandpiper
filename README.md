@@ -554,16 +554,18 @@ Pass CLI arguments after the script name, for example `pnpm dev --help`. pnpm is
 
 ### Scripts
 
-| Script           | What it does                                                 |
-| ---------------- | ------------------------------------------------------------ |
-| `pnpm dev`       | Runs `src/index.ts` directly with Node.js type stripping     |
-| `pnpm build`     | Bundles the CLI into `bin/sandpiper.mjs` with tsdown         |
-| `pnpm start`     | Runs the built CLI                                           |
-| `pnpm lint`      | Lints with Oxlint (`pnpm lint:fix` applies fixes)            |
-| `pnpm format`    | Formats with Oxfmt (`pnpm format:check` only reports)        |
-| `pnpm typecheck` | Type-checks with `tsc --noEmit`                              |
-| `pnpm check`     | Verification gate: lint, format check, typecheck, then build |
-| `pnpm release`   | Bumps the version, updates `CHANGELOG.md`, commits, and tags |
+| Script               | What it does                                                           |
+| -------------------- | ---------------------------------------------------------------------- |
+| `pnpm dev`           | Runs `src/index.ts` directly with Node.js type stripping               |
+| `pnpm build`         | Bundles the CLI into `bin/sandpiper.mjs` with tsdown                   |
+| `pnpm start`         | Runs the built CLI                                                     |
+| `pnpm lint`          | Lints with Oxlint (`pnpm lint:fix` applies fixes)                      |
+| `pnpm format`        | Formats with Oxfmt (`pnpm format:check` only reports)                  |
+| `pnpm typecheck`     | Type-checks with `tsc --noEmit`                                        |
+| `pnpm test`          | Runs the test suite once with Vitest                                   |
+| `pnpm test:coverage` | Runs the suite with V8 coverage and writes `coverage/lcov.info`        |
+| `pnpm check`         | Verification gate: lint, format check, typecheck, coverage, then build |
+| `pnpm release`       | Bumps the version, updates `CHANGELOG.md`, commits, and tags           |
 
 `pnpm check` is the verification gate. Run it before pushing.
 
