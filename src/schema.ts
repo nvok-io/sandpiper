@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline'
 
 import { isInside } from './config.ts'
 import { EnvError } from './errors.ts'
-import { maskUri, redactUrls, revealableHost, sanitizeDisplay } from './mask.ts'
+import { maskUri, redactUrls, sanitizeDisplay } from './mask.ts'
 
 import type { SandpiperConfig, TargetSpec } from './config.ts'
 
@@ -200,9 +200,7 @@ export function shellOverrideWarnings(
 ): string[] {
   const value = envValue(env, dbEnvVar)
   if (value === undefined) return []
-  const shown = value.toLowerCase().startsWith('op://')
-    ? sanitizeDisplay(value, 180)
-    : revealableHost(value)
+  const shown = value.toLowerCase().startsWith('op://') ? sanitizeDisplay(value, 180) : undefined
   const where = shown ? ` (${shown})` : ''
   return [
     `${dbEnvVar} is set in this shell${where}. varlock lets it win over ${schemaFile}, so a dev server would push schema changes straight to that database.`,
@@ -263,7 +261,7 @@ export async function resolveTarget(
 export function shownSecret(value: Resolvable): string {
   if (value.kind === 'op') return value.ref
   if (value.kind === 'envfile') return '(env file)'
-  return revealableHost(value.value) ?? '(set)'
+  return '(set)'
 }
 
 function explicitTargets(

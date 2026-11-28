@@ -32,22 +32,39 @@ const SUPABASE_SCRIPT_WARNING =
 const NO_COMMAND =
   'No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.'
 
-// `payloadVercelPostgres` does not change argv: the caller sets DATABASE_URL, and for
-// Payload also DATABASE_URI and (when that flag is set) POSTGRES_URL, on the env passed
-// to executeCommand. The command line is not returned for display.
+// `payloadVercelPostgres` does not change argv. The caller sets DATABASE_URL, and for a
+// Payload child also DATABASE_URI and (when that flag is set) POSTGRES_URL, including
+// when the child is a user script. The command line is not returned for display.
 export function buildCommand(input: BuildCommandInput): BuiltCommand {
   const warnings: string[] = []
+  const effective = withoutPayloadApplyOnStatus(input)
 
-  if (input.script && supabaseScriptNeedsWarning(input)) {
+  if (effective.script && supabaseScriptNeedsWarning(effective)) {
     warnings.push(SUPABASE_SCRIPT_WARNING)
   }
 
-  const command = input.script ? scriptArgv(input, input.script) : defaultArgv(input, warnings)
-  const argv = shouldWrapVarlock(input)
-    ? wrapVarlock(input.packageManager, input.yarnMajor, command)
+  const command = effective.script
+    ? scriptArgv(effective, effective.script)
+    : defaultArgv(effective, warnings)
+  const argv = shouldWrapVarlock(effective)
+    ? wrapVarlock(effective.packageManager, effective.yarnMajor, command)
     : command
 
   return { argv, warnings }
+}
+
+// Status must not apply migrations. A db:migrate or migrate script whose text is
+// `payload migrate` is the apply command, so Status runs migrate:status instead
+// and leaves the script text alone for Migrate.
+function withoutPayloadApplyOnStatus(input: BuildCommandInput): BuildCommandInput {
+  if (
+    input.action !== 'status' ||
+    input.script === null ||
+    !isPayloadApplyCommand(input.script.command)
+  ) {
+    return input
+  }
+  return { ...input, script: null, tool: 'payload' }
 }
 
 // A script that already names varlock is left alone. Payload loads varlock itself, so
@@ -70,6 +87,58 @@ function shouldWrapVarlock(input: BuildCommandInput): boolean {
 // do not count.
 function invokesPayload(command: string): boolean {
   return /(?:^|[^\w@-])payload(?=$|[^\w-])/.test(command)
+}
+
+// The apply command is the Payload CLI whose subcommand is `migrate`, not
+// `migrate:status` or `migrate:create`. Flags may sit between the binary and
+// that subcommand, including a flag that takes the next token as its value.
+export function isPayloadApplyCommand(command: string): boolean {
+  if (typeof command !== 'string') return false
+  const tokens = command
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]!
+    if (!isPayloadBinary(token)) continue
+    if (nextPayloadArgument(tokens, index + 1) === 'migrate') return true
+  }
+  return false
+}
+
+export function spawnsPayload(script: { command: string } | null, tool: ToolId | null): boolean {
+  if (script && invokesPayload(script.command)) return true
+  return script === null && tool === 'payload'
+}
+
+function isPayloadBinary(token: string): boolean {
+  return /(?:^|[^\w@-])payload$/.test(token)
+}
+
+function nextPayloadArgument(tokens: readonly string[], start: number): string | null {
+  for (let index = start; index < tokens.length; index += 1) {
+    const token = tokens[index]!
+    if (token === '--') continue
+    if (token.startsWith('-')) {
+      index += flagValueSpan(tokens, index)
+      continue
+    }
+    return token
+  }
+  return null
+}
+
+// `--flag=value` already holds its value. A following token is that value when
+// it is not another flag and not the migrate subcommand, so `--disable-transpile
+// migrate` still sees `migrate`. Skipping the value keeps `payload --config
+// ./payload.config.ts migrate` from being treated as a different command.
+function flagValueSpan(tokens: readonly string[], flagIndex: number): number {
+  const flag = tokens[flagIndex]!
+  if (flag.includes('=')) return 0
+  const next = tokens[flagIndex + 1]
+  if (next === undefined || next.startsWith('-')) return 0
+  if (next === 'migrate' || next.startsWith('migrate:')) return 0
+  return 1
 }
 
 function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {

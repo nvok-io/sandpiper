@@ -7,7 +7,6 @@ import {
   poolerWarning,
   publicHost,
   redactUrls,
-  revealableHost,
   sanitizeDisplay,
   statusClosing,
   stripAnsi,
@@ -31,43 +30,31 @@ describe('maskUri', () => {
   })
 })
 
-describe('revealableHost', () => {
-  const bare = 'postgresql://db.example/app'
-
-  it('keeps a masked host only when it is not the resolved URL', () => {
-    expect(revealableHost(SECRET_URL)).toBe(MASKED_URL)
-    expect(revealableHost(bare)).toBeNull()
-    expect(revealableHost('postgresql://[')).toBeNull()
-    expect(revealableHost('file:./dev.db')).toBeNull()
-    expect(revealableHost('secret', 'seen secret here')).toBeNull()
-    expect(revealableHost('', 'postgresql://db.example/app')).toBe('postgresql://db.example/app')
-    expect(connectionLine('DATABASE_URL', SECRET_URL, 'DATABASE_URL_STAGING_UNPOOLED')).toBe(
-      `DATABASE_URL = ${MASKED_URL} (from DATABASE_URL_STAGING_UNPOOLED)`,
-    )
-    expect(connectionLine('DATABASE_URL', bare, 'DATABASE_URL_STAGING_UNPOOLED')).toBe(
+describe('connection lines', () => {
+  it('names the variable and the target and does not print a host', () => {
+    expect(connectionLine('DATABASE_URL', 'DATABASE_URL_STAGING_UNPOOLED')).toBe(
       'DATABASE_URL (from DATABASE_URL_STAGING_UNPOOLED)',
     )
-    expect(statusClosing('Staging', SECRET_URL)).toBe(`That was Staging at ${MASKED_URL}.`)
-    expect(statusClosing('Staging', bare)).toBe('That was Staging.')
-    expect(loggedHost(SECRET_URL)).toBe(MASKED_URL)
-    expect(loggedHost(bare)).toBe('(not shown)')
+    expect(statusClosing('Staging')).toBe('That was Staging.')
+    expect(loggedHost()).toBe('(not shown)')
+    expect(connectionLine('DATABASE_URL', 'DATABASE_URL_STAGING_UNPOOLED')).not.toContain(
+      SECRET_URL,
+    )
+    expect(connectionLine('DATABASE_URL', 'DATABASE_URL_STAGING_UNPOOLED')).not.toContain(
+      MASKED_URL,
+    )
   })
 })
 
 describe('poolerWarning', () => {
-  it('warns for a pooled host and leaves the URL unchanged', () => {
+  it('warns for a pooled host and does not print it', () => {
     const pooled = 'postgresql://user:secret@db.example-pooler.com/app'
-    expect(poolerWarning(pooled)).toMatch(/postgresql:\/\/db\.example-pooler\.com\/app/)
-    expect(poolerWarning(pooled)).not.toMatch(/user:secret/)
-    expect(poolerWarning('postgresql://user:secret@pooler.db.example/app')).toMatch(
-      /pooler\.db\.example/,
-    )
-  })
-
-  it('warns without printing a pooled URL that masking does not change', () => {
-    expect(poolerWarning('postgresql://db.example-pooler.com/app')).toBe(
-      'The selected URL looks like a pooled connection. Migrations should use the unpooled URL.',
-    )
+    const warning =
+      'The selected URL looks like a pooled connection. Migrations should use the unpooled URL.'
+    expect(poolerWarning(pooled)).toBe(warning)
+    expect(poolerWarning('postgresql://user:secret@pooler.db.example/app')).toBe(warning)
+    expect(poolerWarning('postgresql://db.example-pooler.com/app')).toBe(warning)
+    expect(poolerWarning(pooled)).not.toMatch(/user:secret|db\.example/)
   })
 
   it('does not warn for a file URI or an unparseable URI', () => {
@@ -78,10 +65,11 @@ describe('poolerWarning', () => {
 })
 
 describe('redaction helpers', () => {
-  it('masks URLs in free text and keeps op and file references readable', () => {
+  it('redacts URLs in free text and keeps op and file references readable', () => {
     const text = redactUrls(`failed ${SECRET_URL} and op://vault/item/password and file:./dev.db`)
-    expect(text).toContain('postgresql://db.example/app')
+    expect(text).toContain('[redacted]')
     expect(text).not.toContain('user:secret')
+    expect(text).not.toContain('db.example')
     expect(text).toContain('op://vault/item/password')
     expect(text).toContain('file:./dev.db')
   })
@@ -91,7 +79,6 @@ describe('redaction helpers', () => {
     expect(sanitizeDisplay(' a\u0000b ', 10)).toBe('ab')
     expect(publicHost('db.example')).toBe('db.example')
     expect(publicHost('user@db.example')).toBe('(unparseable URI)')
-    expect(publicHost(loggedHost('postgresql://db.example/app'))).toBe('(not shown)')
-    expect(publicHost(loggedHost('file:./dev.db'))).toBe('(not shown)')
+    expect(publicHost(loggedHost())).toBe('(not shown)')
   })
 })

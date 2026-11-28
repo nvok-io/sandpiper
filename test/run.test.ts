@@ -145,9 +145,10 @@ describe('shell export, D1, and targets', () => {
       spawn: () => ({ status: 0, stdout: '' }),
     })
     expect(stillSet).toBe(true)
-    expect(result.text).toContain(MASKED_URL)
-    expect(result.text).toContain('Unset it unless you mean to develop against it.')
+    expect(result.text).not.toContain(MASKED_URL)
     expect(result.text).not.toContain('user:secret')
+    expect(result.text).toContain('DATABASE_URL is set in this shell.')
+    expect(result.text).toContain('Unset it unless you mean to develop against it.')
   })
 
   it('prints an op:// shell value without parsing it as a URI', async () => {
@@ -242,8 +243,10 @@ describe('target menu and dispatch', () => {
     const row = getAsked().find((prompt) => prompt.message === 'Which database?')
     expect(row?.choices?.[0]?.name).toContain('Staging')
     expect(row?.choices?.[0]?.name).toContain('DATABASE_URL_STAGING_UNPOOLED')
-    expect(row?.choices?.[0]?.name).toContain(MASKED_URL)
-    expect(literal.text).toContain(`That was Staging at ${MASKED_URL}.`)
+    expect(row?.choices?.[0]?.name).toContain('(set)')
+    expect(row?.choices?.[0]?.name).not.toContain(MASKED_URL)
+    expect(literal.text).toContain('That was Staging.')
+    expect(literal.text).not.toContain(MASKED_URL)
 
     const reference = await runIn(
       await makeProject(
@@ -256,7 +259,9 @@ describe('target menu and dispatch', () => {
       },
     )
     expect(getAsked().at(-1)?.choices?.[0]?.name).toContain(OP)
-    expect(reference.text).toContain(MASKED_URL)
+    expect(reference.text).not.toContain(MASKED_URL)
+    expect(reference.text).not.toContain(SECRET_URL)
+    expect(reference.text).toContain('That was Staging.')
 
     const blank = await runIn(
       await makeProject(

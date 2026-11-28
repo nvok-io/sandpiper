@@ -48,8 +48,9 @@ describe('readMigrationRows', () => {
     const failed = await readMigrationRows({ cwd, argv, env: {} })
     expect(failed.ok).toBe(false)
     if (!failed.ok) {
-      expect(failed.error).toContain('postgresql://db.example/app')
+      expect(failed.error).toContain('[redacted]')
       expect(failed.error).not.toContain('user:secret')
+      expect(failed.error).not.toContain('db.example')
     }
   })
 

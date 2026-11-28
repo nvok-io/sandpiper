@@ -98,8 +98,8 @@ prompt exits 130.
 5. **Migrate to production** from the same feature branch. The merge gate checks that the branch's
    pull request is merged and green first.
 
-Status is read-only. Use it at any point to see which migrations a database has run, and to confirm
-the host Sandpiper will talk to.
+Status is read-only. Use it at any point to see which migrations a database has run. It names the
+variable and the target. It does not print the URL or a host.
 
 ### Menu
 
@@ -110,7 +110,8 @@ database.
 When the project has no `db:migrate` or `migrate` script and more than one tool is detected,
 Sandpiper first asks **More than one tool was found. Which should Sandpiper run?** and lists only
 the detected tools. A script is the command for Status and Migrate, so several tools do not prompt
-in that case.
+in that case. The exception is a Payload apply script (`payload migrate`): Status runs
+`migrate:status` instead, and Migrate still runs the script.
 
 **Which environment?** `Staging` and `Production` are listed only when that environment has a URL.
 One available environment is still shown, so the target is confirmed with Enter. Sandpiper does not
@@ -118,28 +119,33 @@ auto-run because only one URL was set. A configured project can offer other name
 [Configuration](#configuration).
 
 Before that list, and again at the start of Generate, Sandpiper warns if `DATABASE_URL` (or
-[`dbEnvVar`](#configuration)) is already exported in the shell. It prints that value's masked host
-and says to unset it unless you mean to develop against that database. It does not unset the
-variable, and it does not stop. Under varlock the process environment wins over the schema, so a dev
-server would use whatever that variable points at.
+[`dbEnvVar`](#configuration)) is already exported in the shell. It names the variable, shows an
+`op://` reference when that is the value, and says to unset it unless you mean to develop against
+that database. It does not print the URL or a host. It does not unset the variable, and it does not
+stop. Under varlock the process environment wins over the schema, so a dev server would use whatever
+that variable points at.
 
 ### status
 
 A read-only smoke test.
 
-1. Pick a target. The menu shows an `op://` reference as that reference, and a literal URI already
-   masked.
+1. Pick a target. The menu shows an `op://` reference as that reference, a blank schema value as
+   `(env file)`, and a literal URI as `(set)`.
 2. Resolve only that target. See [Resolving a target](#resolving-a-target).
-3. Print the variable Sandpiper will set. When the masked host is not the resolved URL, print that
-   host too. See [Masked host](#masked-host).
+3. Print the variable Sandpiper will set, and which variable it came from. The line does not include
+   the URL or a host. See [What is printed](#what-is-printed).
 4. Run the tool's status command. The child's own output is the record. Sandpiper does not print the
-   command.
-5. For Payload, also read `payload_migrations`. Warn when the database is push-managed, or has run a
-   migration this checkout does not have. Status lists those names and does not stop.
-6. Repeat which target it talked to, and the masked host when that host is not the URL.
+   command. For Payload, status is `payload migrate:status`. A `db:migrate` or `migrate` script that
+   is `payload migrate` is the apply command, including when a flag and its value sit between the
+   binary and `migrate`, so Status does not run it.
+5. For Payload, when there is no user migrate script, also read `payload_migrations`. Warn when the
+   database is push-managed, or has run a migration this checkout does not have. Status lists those
+   names and does not stop.
+6. Repeat which target it talked to: `That was <label>.`
 
-Run it once per project against staging after adopting the tool. If the host it prints is the
-staging host, the override reaches the database Migrate will use.
+Run it once per project against staging after adopting the tool. The line names
+`DATABASE_URL (from DATABASE_URL_STAGING_UNPOOLED)` and ends with `That was Staging.` The URL stays
+on the child process.
 
 Drizzle has no database status command. Status runs `drizzle-kit check` and prints
 `Drizzle has no database status command. This checks migration files for conflicts and does not query the database.`
@@ -162,8 +168,9 @@ Migrate applies the tool's pending migrations. It does not roll a migration back
    production. Other targets do not ask this question.
 4. **Merge gate**, for Production and any target flagged `requiresMerge`. This runs before that
    target's secret is resolved. See [The merge gate](#the-merge-gate).
-5. **Resolve** the chosen target and print the variable Sandpiper will set. Print the masked host
-   when it is not the URL. A host that looks like a pooler warns. See [Pooler hosts](#pooler-hosts).
+5. **Resolve** the chosen target and print the variable Sandpiper will set, without the URL or a
+   host. A host that looks like a pooler warns, and the warning does not name the host. See
+   [Pooler hosts](#pooler-hosts).
 6. **Nothing pending.** For Payload, Prisma, and the Supabase CLI, Sandpiper reads that tool's
    status first. No pending rows means the target is up to date, and the migrate command does not
    run. If that status cannot be read, Migrate refuses. It does not apply blind. Drizzle has no
@@ -211,9 +218,12 @@ both.
 | Payload            | `payload migrate:status`                 | `payload migrate`                               |
 | Supabase CLI       | `supabase migration list --remote=<url>` | `supabase db push --remote=<url> --yes`         |
 
-The URL in a default command's arguments is never printed. Payload's default command also sets
-`DATABASE_URI` to the same value. If `@payloadcms/db-vercel-postgres` is declared, it also sets
-`POSTGRES_URL`. Otherwise `POSTGRES_URL` is left alone.
+The URL in a default command's arguments is never printed. Every Payload child also gets
+`DATABASE_URI` set to the same value: the default command, `migrate:status`, `payload run`, and a
+user script that invokes the Payload CLI. If `@payloadcms/db-vercel-postgres` is declared, those
+children also get `POSTGRES_URL`. Otherwise `POSTGRES_URL` is left alone. Sandpiper does not rewrite
+the user's script. Migrate still runs it. Status does not run it when the script is
+`payload migrate`.
 
 When the project depends on `varlock` (`dependencies`, `devDependencies`, or
 `optionalDependencies`), a script that does not mention `varlock` is wrapped in `varlock run`. A
@@ -256,20 +266,20 @@ latest JSON snapshot in the migrations folder.
 5. **Commit** the new migration files and `index.ts` by themselves, then offer to push. See
    [The migration commit](#the-migration-commit).
 
-## Masked host
+## What is printed
 
-Before status, and again before migrate runs, Sandpiper prints the variable it will set. When the
-resolved URL has a user, a password, or a query string, it also prints a masked host: scheme, host,
-port, and database name. That host is not the URL. When masking removes nothing, the line names the
-variable and where it came from, and it does not print the value. A `file:` URI and an unparseable
-value are not printed on this line. The user and the password are never printed.
+Before status, and again before migrate runs, Sandpiper prints the variable it will set:
 
-Status ends with `That was <label> at <masked host>.` when that host is not the URL, and
-`That was <label>.` when it is.
+```text
+DATABASE_URL (from DATABASE_URL_STAGING_UNPOOLED)
+```
+
+Status ends with `That was Staging.` The variable name and the target label are the only
+identifiers. The resolved URL is not printed, and neither is a masked host (scheme, host, port, and
+database name). The user and the password are never printed.
 
 In the target menu, a secret still stored as `op://` is shown as that reference. A literal URI is
-shown already masked, or as `(set)` when the masked form would be the URL itself. A blank schema
-value is shown as `(env file)`.
+shown as `(set)`. A blank schema value is shown as `(env file)`.
 
 ## Resolving a target
 
@@ -415,13 +425,13 @@ Every migrate that reaches the tool's migrate command posts one comment with `gh
 whether migrate succeeded or failed:
 
 ```text
-sandpiper migrate | 2026-10-27T21:45:09Z | Staging | postgresql://ep-calm-sea.neon.tech/app | applied | 20261020_101010_posts | Jamie Summers
+sandpiper apply | 2026-10-27T21:45:09Z | Staging | (not shown) | applied | 20261020_101010_posts | Jamie Summers
 ```
 
-The fields are fixed: UTC time, target, masked host, `applied` or `failed`, the migrations that were
-pending, and `git user.name` or else `user.email`. When the masked host would be the URL itself,
-that field is `(not shown)`. The line is wrapped in backticks so `grep 'sandpiper migrate |'` over
-the pull request's comments shows each database's history for that change.
+The fields are fixed: UTC time, target, `(not shown)` in place of a host, `applied` or `failed`, the
+migrations that were pending, and `git user.name` or else `user.email`. The line is wrapped in
+backticks so `grep 'sandpiper apply |'` over the pull request's comments shows each database's
+history for that change.
 
 Recording never fails the run, because the database has already changed. With no pull request, or
 when `gh` cannot comment, the line is printed to paste. Migrates that stop earlier record nothing.

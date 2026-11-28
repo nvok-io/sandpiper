@@ -164,7 +164,7 @@ describe('recordApply', () => {
     const hidden = applyLogLine({
       when: 't',
       label: 'Staging',
-      host: loggedHost('postgresql://db.example/app'),
+      host: loggedHost(),
       outcome: 'applied',
       names: [],
       user: 'u',
@@ -175,7 +175,7 @@ describe('recordApply', () => {
     const fileUrl = applyLogLine({
       when: 't',
       label: 'Staging',
-      host: loggedHost('file:./dev.db'),
+      host: loggedHost(),
       outcome: 'applied',
       names: [],
       user: 'u',

@@ -1,6 +1,6 @@
 import ora from 'ora'
 
-import { buildCommand, invokePayload } from './command.ts'
+import { buildCommand, invokePayload, spawnsPayload } from './command.ts'
 import { executeCommand, streamCommand } from './execute.ts'
 import {
   addedFiles,
@@ -66,14 +66,13 @@ export async function showStatus(input: {
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)
-  printConnection(input.project.config.dbEnvVar, resolved.url, input.target.key)
+  printConnection(input.project.config.dbEnvVar, input.target.key)
 
   const env = commandEnv(
     input.project,
-    input.tool,
     resolved.url,
     resolved.extras,
-    !input.project.script,
+    spawnsPayload(input.project.script, input.tool),
   )
   const built = buildCommand({
     packageManager: input.project.packageManager,
@@ -100,7 +99,7 @@ export async function showStatus(input: {
     reportTextDrift(input.tool, input.target.label, ran.output, ran.truncated)
   }
 
-  console.log(statusClosing(input.target.label, resolved.url))
+  console.log(statusClosing(input.target.label))
   process.exitCode = ran.status
 }
 
@@ -135,9 +134,14 @@ export async function applyMigrations(input: {
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)
-  printConnection(input.project.config.dbEnvVar, resolved.url, input.target.key)
+  printConnection(input.project.config.dbEnvVar, input.target.key)
 
-  const env = commandEnv(input.project, input.tool, resolved.url, resolved.extras, true)
+  const env = commandEnv(
+    input.project,
+    resolved.url,
+    resolved.extras,
+    spawnsPayload(null, input.tool),
+  )
   let pending: string[] | null = null
   if (input.tool === 'payload' || input.tool === 'prisma' || input.tool === 'supabase') {
     pending = await pendingMigrations({
@@ -172,10 +176,9 @@ export async function applyMigrations(input: {
 
   const migrateEnv = commandEnv(
     input.project,
-    input.tool,
     resolved.url,
     resolved.extras,
-    !input.project.script,
+    spawnsPayload(input.project.script, input.tool),
   )
   const built = buildCommand({
     packageManager: input.project.packageManager,
@@ -199,7 +202,7 @@ export async function applyMigrations(input: {
   })
   recordApply({
     cwd: input.project.cwd,
-    host: loggedHost(resolved.url),
+    host: loggedHost(),
     label: input.target.label,
     outcome: code === 0 ? 'applied' : 'failed',
     names: pending,
@@ -214,7 +217,12 @@ export async function applyMigrations(input: {
     info('Sandpiper did not run status again because this migrate script is not tied to one tool.')
   } else {
     console.log('\nStatus after applying')
-    const statusEnv = commandEnv(input.project, input.tool, resolved.url, resolved.extras, true)
+    const statusEnv = commandEnv(
+      input.project,
+      resolved.url,
+      resolved.extras,
+      spawnsPayload(null, input.tool),
+    )
     const status = buildCommand({
       packageManager: input.project.packageManager,
       yarnMajor: input.project.yarnMajor,
@@ -640,23 +648,22 @@ function commandTool(project: DetectedProject, selected: ToolId | null): ToolId 
 
 function commandEnv(
   project: DetectedProject,
-  tool: ToolId | null,
   url: string,
   extras: Record<string, string>,
-  payloadDefault: boolean,
+  payloadChild: boolean,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: url }
   if (project.config.dbEnvVar !== 'DATABASE_URL') env[project.config.dbEnvVar] = url
   for (const [key, value] of Object.entries(extras)) env[key] = value
-  if (payloadDefault && tool === 'payload') {
+  if (payloadChild) {
     env.DATABASE_URI = url
     if (project.payloadVercelPostgres) env.POSTGRES_URL = url
   }
   return env
 }
 
-function printConnection(dbEnvVar: string, url: string, key: string): void {
-  ora().info(connectionLine(dbEnvVar, url, key))
+function printConnection(dbEnvVar: string, key: string): void {
+  ora().info(connectionLine(dbEnvVar, key))
   console.log('  Set on the command only. It overrides the schema value for this run.')
 }
 

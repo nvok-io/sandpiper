@@ -37,9 +37,11 @@ describe('showStatus', () => {
       },
     )
     expect(ok.text).toContain('Status completed.')
-    expect(ok.text).toContain(`DATABASE_URL = ${MASKED_URL} (from DATABASE_URL_STAGING_UNPOOLED)`)
+    expect(ok.text).toContain('DATABASE_URL (from DATABASE_URL_STAGING_UNPOOLED)')
+    expect(ok.text).not.toContain(MASKED_URL)
+    expect(ok.text).not.toContain('user:secret')
     expect(ok.text).toContain('Set on the command only.')
-    expect(ok.text).toContain(`That was Staging at ${MASKED_URL}.`)
+    expect(ok.text).toContain('That was Staging.')
     expectExit(ok, 0)
 
     const failed = await runIn(
@@ -178,6 +180,7 @@ describe('showStatus', () => {
         }),
       },
     )
+    expect(spawnCommands()[0]).toBe('pnpm exec -- payload migrate:status')
     expect(spawnCommands().some((command) => command.includes('migration-rows-'))).toBe(false)
     expect(result.text).not.toContain('has run migrations this checkout does not have')
     expect(result.text).toContain('Status completed.')
@@ -195,7 +198,8 @@ describe('showStatus', () => {
       }),
       { answers: [pick('status'), pick('0')], spawn: () => ({ status: 0, stdout: '' }) },
     )
-    expect(result.text).toContain('That was Production at')
+    expect(result.text).toContain('That was Production.')
+    expect(result.text).not.toContain('That was Production at')
     expect(result.text).not.toContain('Apply migrations to production?')
     expect(result.text).not.toContain('Type Production to apply')
   })
@@ -221,7 +225,8 @@ describe('showStatus', () => {
     expect(getSpawnCalls()[0]?.env.POSTGRES_URL).toBe(pooled)
     expect(getSpawnCalls()[0]?.env.SHADOW_URL).toBe('postgresql://user:secret@db.example/shadow')
     expect(result.text).toContain('looks like a pooled connection')
-    expect(result.text).toContain('postgresql://db.example-pooler.com/app')
+    expect(result.text).not.toContain('db.example-pooler.com')
+    expect(result.text).not.toContain('user:secret')
   })
 
   it('does not print a resolved URL that masking does not change', async () => {
@@ -257,13 +262,40 @@ describe('showStatus', () => {
       },
     )
     const command = spawnCommands()[0] ?? ''
-    expect(command).toBe('pnpm run --silent db:migrate')
+    expect(command).toBe('pnpm exec -- payload migrate:status')
+    expect(command).not.toContain('db:migrate')
     expect(command).not.toContain('varlock')
     expect(getSpawnCalls()[0]?.env['__VARLOCK_ENV']).toBeUndefined()
     expect(getSpawnCalls()[0]?.env.DATABASE_URL).toBe(SECRET_URL)
+    expect(getSpawnCalls()[0]?.env.DATABASE_URI).toBe(SECRET_URL)
   })
 
-  it('leaves POSTGRES_URL alone and skips DATABASE_URI when payload is not the default command', async () => {
+  it('runs migrate:status through the payload script and sets both Payload URL variables', async () => {
+    await runIn(
+      await project({
+        scripts: {
+          payload: 'cross-env NODE_OPTIONS=--no-deprecation payload',
+          'db:migrate': 'pnpm --silent payload migrate',
+        },
+        dependencies: {
+          payload: '1.0.0',
+          '@payloadcms/db-vercel-postgres': '1.0.0',
+        },
+        installed: { payload: null },
+        files: { '.env.schema': STAGING_SCHEMA },
+      }),
+      { answers: [pick('status'), pick('0')], spawn: () => ({ status: 0, stdout: '' }) },
+    )
+    const command = spawnCommands()[0] ?? ''
+    expect(command).toBe('pnpm run --silent payload -- migrate:status')
+    expect(command).not.toContain('db:migrate')
+    const env = getSpawnCalls()[0]?.env
+    expect(env?.DATABASE_URI).toBe(SECRET_URL)
+    expect(env?.POSTGRES_URL).toBe(SECRET_URL)
+    expect(env?.DATABASE_URL).toBe(SECRET_URL)
+  })
+
+  it('sets DATABASE_URI on a payload apply script and leaves POSTGRES_URL alone without that adapter', async () => {
     const previous = process.env.POSTGRES_URL
     process.env.POSTGRES_URL = 'postgres://db.example/kept'
     try {
@@ -273,7 +305,8 @@ describe('showStatus', () => {
         spawn: () => ({ status: 0, stdout: '' }),
       })
       const env = getSpawnCalls()[0]?.env
-      expect(env?.DATABASE_URI).toBeUndefined()
+      expect(spawnCommands()[0]).toBe('pnpm exec -- payload migrate:status')
+      expect(env?.DATABASE_URI).toBe(SECRET_URL)
       expect(env?.POSTGRES_URL).toBe('postgres://db.example/kept')
       expect(env?.DATABASE_URL).toBe(SECRET_URL)
     } finally {
