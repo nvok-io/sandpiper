@@ -1,7 +1,9 @@
 name: Publish
 
 # Cuts nothing. A person runs `pnpm release` locally, then `git push --follow-tags`.
-# This job only publishes the already-tagged commit.
+# publish ships that already-tagged commit to npm. release opens the GitHub Release
+# only after that publish succeeds. The release step stays in this workflow: a tag
+# push authenticated with GITHUB_TOKEN would not start a second workflow.
 on:
   push:
     tags:
@@ -104,3 +106,20 @@ jobs:
       - name: Publish to npm
         working-directory: ${{ runner.temp }}
         run: npm publish "${{ steps.pack.outputs.tarball }}" --access public --registry https://registry.npmjs.org
+
+  release:
+    needs: publish
+    if: ${{ needs.publish.result == 'success' && github.event.created }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

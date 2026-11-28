@@ -54,6 +54,7 @@ get fixed. A Wiz finding with no rule, no file, and no line is ignored.
 ## Releases
 
 See the README for how a release is cut. Contributors do not run `pnpm release` or push a `v*` tag
-unless Derek asked for a release. Publish stays on `.github/workflows/publish.yml`.
+unless Derek asked for a release. Publish stays on `.github/workflows/publish.yml`, which publishes
+to npm and then creates the GitHub Release.
 
 The migration flow is described in the README. This guide does not restate it.
