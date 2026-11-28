@@ -50,15 +50,26 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
   return { argv, warnings }
 }
 
-// A script that already names varlock is left alone. Payload's native migrate command
-// runs varlock itself when the project depends on it, so the default Payload command
-// (no db:migrate or migrate script) is not wrapped again. User scripts that do not
-// mention varlock, and Prisma, Drizzle, and Supabase defaults, stay wrapped.
+// A script that already names varlock is left alone. Payload loads varlock itself, so
+// the default Payload command and a user script that invokes the payload CLI are not
+// wrapped again. Other user scripts that do not mention varlock, and Prisma, Drizzle,
+// and Supabase defaults, stay wrapped.
 function shouldWrapVarlock(input: BuildCommandInput): boolean {
   if (!input.hasVarlock) return false
   if (input.script?.command.includes('varlock')) return false
+  // Payload's migrate path loads varlock itself. An outer `varlock run` sets
+  // `__VARLOCK_ENV`, Payload then calls loadEnvConfig again on a parent directory,
+  // and @varlock/nextjs-integration throws "root directory changed".
   if (input.script === null && input.tool === 'payload') return false
+  if (input.script && invokesPayload(input.script.command)) return false
   return true
+}
+
+// A script invokes the Payload CLI when `payload` is its own argument, including
+// `pnpm --silent payload migrate`. Package names such as `@payloadcms/db-postgres`
+// do not count.
+function invokesPayload(command: string): boolean {
+  return /(?:^|[^\w@-])payload(?=$|[^\w-])/.test(command)
 }
 
 function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {

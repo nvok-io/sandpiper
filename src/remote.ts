@@ -13,7 +13,7 @@ import {
   unpushedState,
 } from './git.ts'
 import { fetchPullRequest, prProblems, recordApply } from './github.ts'
-import { poolerWarning } from './mask.ts'
+import { connectionLine, loggedHost, poolerWarning, statusClosing } from './mask.ts'
 import {
   guardDirs,
   isDevRow,
@@ -66,7 +66,7 @@ export async function showStatus(input: {
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)
-  printConnection(input.project.config.dbEnvVar, resolved.masked, input.target.key)
+  printConnection(input.project.config.dbEnvVar, resolved.url, input.target.key)
 
   const env = commandEnv(
     input.project,
@@ -100,7 +100,7 @@ export async function showStatus(input: {
     reportTextDrift(input.tool, input.target.label, ran.output, ran.truncated)
   }
 
-  console.log(`That was ${input.target.label} at ${resolved.masked}.`)
+  console.log(statusClosing(input.target.label, resolved.url))
   process.exitCode = ran.status
 }
 
@@ -135,7 +135,7 @@ export async function applyMigrations(input: {
   for (const message of resolved.warnings) warn(message)
   const pooled = poolerWarning(resolved.url)
   if (pooled) warn(pooled)
-  printConnection(input.project.config.dbEnvVar, resolved.masked, input.target.key)
+  printConnection(input.project.config.dbEnvVar, resolved.url, input.target.key)
 
   const env = commandEnv(input.project, input.tool, resolved.url, resolved.extras, true)
   let pending: string[] | null = null
@@ -199,7 +199,7 @@ export async function applyMigrations(input: {
   })
   recordApply({
     cwd: input.project.cwd,
-    host: resolved.masked,
+    host: loggedHost(resolved.url),
     label: input.target.label,
     outcome: code === 0 ? 'applied' : 'failed',
     names: pending,
@@ -655,8 +655,8 @@ function commandEnv(
   return env
 }
 
-function printConnection(dbEnvVar: string, masked: string, key: string): void {
-  ora().info(`${dbEnvVar} = ${masked} (from ${key})`)
+function printConnection(dbEnvVar: string, url: string, key: string): void {
+  ora().info(connectionLine(dbEnvVar, url, key))
   console.log('  Set on the command only. It overrides the schema value for this run.')
 }
 

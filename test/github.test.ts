@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { applyLogLine, fetchPullRequest, prProblems, recordApply } from '../src/github.ts'
+import { loggedHost } from '../src/mask.ts'
 import { git, makeGitProject, MASKED_URL, tempDir } from './support/harness.ts'
 import { capture } from './support/harness.ts'
 import { getSyncCalls, onSync } from './support/state.ts'
@@ -160,6 +161,27 @@ describe('recordApply', () => {
         user: 'u',
       }),
     ).toContain('(unparseable URI)')
+    const hidden = applyLogLine({
+      when: 't',
+      label: 'Staging',
+      host: loggedHost('postgresql://db.example/app'),
+      outcome: 'applied',
+      names: [],
+      user: 'u',
+    })
+    expect(hidden).toContain('(not shown)')
+    expect(hidden).not.toContain('(unparseable URI)')
+    expect(hidden).not.toContain('postgresql://db.example/app')
+    const fileUrl = applyLogLine({
+      when: 't',
+      label: 'Staging',
+      host: loggedHost('file:./dev.db'),
+      outcome: 'applied',
+      names: [],
+      user: 'u',
+    })
+    expect(fileUrl).toContain('(not shown)')
+    expect(fileUrl).not.toContain('file:')
   })
 
   it('comments on success and prints the paste instruction otherwise, without changing the exit code', async () => {

@@ -180,7 +180,7 @@ function spawnCommand(
     const command = windowsCommandLine(argv, readDatabaseUrl(env))
     return spawn(command, {
       cwd,
-      env,
+      env: childEnv(env),
       stdio,
       shell: true,
       windowsHide: true,
@@ -189,10 +189,22 @@ function spawnCommand(
 
   return spawn(file, argv.slice(1), {
     cwd,
-    env,
+    env: childEnv(env),
     stdio,
     shell: false,
   })
+}
+
+// `__VARLOCK_ENV` is varlock's cached graph. Payload's loadEnv treats an empty
+// file list from that cache as "keep looking" and calls loadEnvConfig on a parent
+// directory, which throws "root directory changed". The child loads varlock itself.
+const CACHED_VARLOCK_ENV = '__VARLOCK_ENV'
+
+function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!Object.hasOwn(env, CACHED_VARLOCK_ENV)) return env
+  const next = { ...env }
+  delete next[CACHED_VARLOCK_ENV]
+  return next
 }
 
 function readDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {

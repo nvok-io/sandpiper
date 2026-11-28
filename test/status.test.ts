@@ -224,6 +224,45 @@ describe('showStatus', () => {
     expect(result.text).toContain('postgresql://db.example-pooler.com/app')
   })
 
+  it('does not print a resolved URL that masking does not change', async () => {
+    const bare = 'postgresql://db.example/app'
+    const result = await runIn(
+      await project({
+        scripts: { migrate: 'echo migrate' },
+        dependencies: {},
+        installed: {},
+        files: { '.env.schema': `# @sensitive\nDATABASE_URL_STAGING_UNPOOLED=${bare}\n` },
+      }),
+      { answers: [pick('status'), pick('0')], spawn: () => ({ status: 0, stdout: '' }) },
+    )
+    expect(result.text).toContain('DATABASE_URL (from DATABASE_URL_STAGING_UNPOOLED)')
+    expect(result.text).toContain('That was Staging.')
+    expect(result.text).not.toContain(bare)
+    expect(result.text).not.toContain('user:secret')
+  })
+
+  it('does not wrap a payload script in varlock and drops the cached graph', async () => {
+    await runIn(
+      await makeProject({
+        scripts: { 'db:migrate': 'pnpm --silent payload migrate' },
+        dependencies: { payload: '1.0.0', varlock: '1.0.0' },
+        installed: { payload: null, varlock: null },
+        bins: ['varlock', 'payload'],
+        files: { '.env.schema': STAGING_SCHEMA },
+      }),
+      {
+        env: { ['__VARLOCK_ENV']: '{"config":{}}' },
+        answers: [pick('status'), pick('0')],
+        spawn: () => ({ status: 0, stdout: '' }),
+      },
+    )
+    const command = spawnCommands()[0] ?? ''
+    expect(command).toBe('pnpm run --silent db:migrate')
+    expect(command).not.toContain('varlock')
+    expect(getSpawnCalls()[0]?.env['__VARLOCK_ENV']).toBeUndefined()
+    expect(getSpawnCalls()[0]?.env.DATABASE_URL).toBe(SECRET_URL)
+  })
+
   it('leaves POSTGRES_URL alone and skips DATABASE_URI when payload is not the default command', async () => {
     const previous = process.env.POSTGRES_URL
     process.env.POSTGRES_URL = 'postgres://db.example/kept'

@@ -135,6 +135,18 @@ describe('windows spawn guard', () => {
     }
   })
 
+  it('drops a cached varlock graph before the child starts', async () => {
+    onSpawn(() => ({ status: 0 }))
+    await executeCommand({
+      cwd,
+      argv: ['pnpm', 'run', '--silent', 'db:migrate'],
+      env: { ['__VARLOCK_ENV']: '{"config":{}}', DATABASE_URL: SECRET_URL },
+      announceSuccess: false,
+    })
+    expect(getSpawnCalls()[0]?.env['__VARLOCK_ENV']).toBeUndefined()
+    expect(getSpawnCalls()[0]?.env.DATABASE_URL).toBe(SECRET_URL)
+  })
+
   it('passes a safe URL as %DATABASE_URL% inside the quoted command line', async () => {
     const restore = setPlatform('win32')
     try {
