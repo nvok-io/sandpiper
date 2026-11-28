@@ -136,7 +136,8 @@ A read-only smoke test.
    the URL or a host. See [What is printed](#what-is-printed).
 4. Run the tool's status command. The child's own output is the record. Sandpiper does not print the
    command. For Payload, status is `payload migrate:status`. A `db:migrate` or `migrate` script that
-   is `payload migrate` is the apply command, so Status does not run it.
+   is `payload migrate` is the apply command, including when a flag and its value sit between the
+   binary and `migrate`, so Status does not run it.
 5. For Payload, when there is no user migrate script, also read `payload_migrations`. Warn when the
    database is push-managed, or has run a migration this checkout does not have. Status lists those
    names and does not stop.

@@ -89,8 +89,9 @@ function invokesPayload(command: string): boolean {
   return /(?:^|[^\w@-])payload(?=$|[^\w-])/.test(command)
 }
 
-// The apply command is the Payload CLI followed by `migrate`, not `migrate:status`
-// or `migrate:create`. Flags and a `--` separator between them do not change that.
+// The apply command is the Payload CLI whose subcommand is `migrate`, not
+// `migrate:status` or `migrate:create`. Flags may sit between the binary and
+// that subcommand, including a flag that takes the next token as its value.
 export function isPayloadApplyCommand(command: string): boolean {
   if (typeof command !== 'string') return false
   const tokens = command
@@ -117,10 +118,27 @@ function isPayloadBinary(token: string): boolean {
 function nextPayloadArgument(tokens: readonly string[], start: number): string | null {
   for (let index = start; index < tokens.length; index += 1) {
     const token = tokens[index]!
-    if (token === '--' || token.startsWith('-')) continue
+    if (token === '--') continue
+    if (token.startsWith('-')) {
+      index += flagValueSpan(tokens, index)
+      continue
+    }
     return token
   }
   return null
+}
+
+// `--flag=value` already holds its value. A following token is that value when
+// it is not another flag and not the migrate subcommand, so `--disable-transpile
+// migrate` still sees `migrate`. Skipping the value keeps `payload --config
+// ./payload.config.ts migrate` from being treated as a different command.
+function flagValueSpan(tokens: readonly string[], flagIndex: number): number {
+  const flag = tokens[flagIndex]!
+  if (flag.includes('=')) return 0
+  const next = tokens[flagIndex + 1]
+  if (next === undefined || next.startsWith('-')) return 0
+  if (next === 'migrate' || next.startsWith('migrate:')) return 0
+  return 1
 }
 
 function supabaseScriptNeedsWarning(input: BuildCommandInput): boolean {

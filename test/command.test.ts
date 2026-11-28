@@ -330,6 +330,11 @@ describe('varlock wrapper', () => {
     './node_modules/.bin/payload migrate',
     'payload migrate --force-accept-warning',
     'payload --disable-transpile migrate',
+    'payload --config ./payload.config.ts migrate',
+    'payload --config=./payload.config.ts migrate',
+    'payload -c payload.config.ts migrate',
+    'payload --log-level info migrate',
+    'payload --disable-transpile --log-level info migrate',
     'echo payload && payload migrate',
   ])('treats %s as the Payload apply command', (command) => {
     expect(isPayloadApplyCommand(command)).toBe(true)
@@ -338,7 +343,10 @@ describe('varlock wrapper', () => {
   it.each([
     '',
     '   ',
+    'payload --config',
     'payload migrate:status',
+    'payload --disable-transpile migrate:status',
+    'payload --config ./payload.config.ts migrate:status',
     'payload migrate:create name',
     'payload migrate:fresh',
     'echo migrate',
