@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/sandpiper-icon.svg" alt="Sandpiper icon" width="160">
+  <img src="assets/sandpiper-icon.png" alt="Sandpiper icon" width="160">
 </p>
 
 # sandpiper
