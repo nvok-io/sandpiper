@@ -91,5 +91,7 @@ describe('redaction helpers', () => {
     expect(sanitizeDisplay(' a\u0000b ', 10)).toBe('ab')
     expect(publicHost('db.example')).toBe('db.example')
     expect(publicHost('user@db.example')).toBe('(unparseable URI)')
+    expect(publicHost(loggedHost('postgresql://db.example/app'))).toBe('(not shown)')
+    expect(publicHost(loggedHost('file:./dev.db'))).toBe('(not shown)')
   })
 })

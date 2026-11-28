@@ -419,9 +419,9 @@ sandpiper migrate | 2026-10-27T21:45:09Z | Staging | postgresql://ep-calm-sea.ne
 ```
 
 The fields are fixed: UTC time, target, masked host, `applied` or `failed`, the migrations that were
-pending, and `git user.name` or else `user.email`. The line is wrapped in backticks so
-`grep 'sandpiper migrate |'` over the pull request's comments shows each database's history for that
-change.
+pending, and `git user.name` or else `user.email`. When the masked host would be the URL itself,
+that field is `(not shown)`. The line is wrapped in backticks so `grep 'sandpiper migrate |'` over
+the pull request's comments shows each database's history for that change.
 
 Recording never fails the run, because the database has already changed. With no pull request, or
 when `gh` cannot comment, the line is printed to paste. Migrates that stop earlier record nothing.

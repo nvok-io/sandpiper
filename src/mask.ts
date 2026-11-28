@@ -31,8 +31,10 @@ export function statusClosing(label: string, url: string): string {
   return `That was ${label}.`
 }
 
+const HIDDEN_HOST = '(not shown)'
+
 export function loggedHost(url: string): string {
-  return revealableHost(url) ?? '(not shown)'
+  return revealableHost(url) ?? HIDDEN_HOST
 }
 
 // The check is the host, not the variable name. A pooled host stored under an
@@ -86,6 +88,9 @@ export function stripAnsi(text: string): string {
 
 export function publicHost(host: string): string {
   const clean = sanitizeDisplay(host, 200)
+  // `(not shown)` is the apply-log placeholder for a URL that cannot be masked.
+  // The space would otherwise fail the host check below and become `(unparseable URI)`.
+  if (clean === HIDDEN_HOST) return HIDDEN_HOST
   if (!clean || clean.includes('@') || /\s/.test(clean)) return '(unparseable URI)'
   return clean
 }
