@@ -96,7 +96,8 @@ function readOptionalPath(value: unknown, label: string): string | null {
 
 function readPath(value: unknown, label: string, fallback: string): string {
   if (value === undefined) return fallback
-  return readOptionalPath(value, label) ?? fallback
+  // Undefined already returned. A present value is a safe path or a thrown error.
+  return readOptionalPath(value, label) as string
 }
 
 function readIdentifier(value: unknown, label: string, fallback: string): string {

@@ -293,9 +293,7 @@ function leadingMajor(version: string): number | null {
   const match = /^v?(\d+)/.exec(version.trim())
   const digits = match?.[1]
   if (digits === undefined || digits.length > 6) return null
-  const major = Number(digits)
-  if (!Number.isInteger(major)) return null
-  return major
+  return Number(digits)
 }
 
 async function assertPackageInstalled(

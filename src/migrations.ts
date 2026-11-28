@@ -65,10 +65,10 @@ export function isDevRow(row: DbRow): boolean {
 }
 
 export function payloadMigrationName(file: string): string | null {
-  const base = file.split('/').pop() ?? file
+  const base = file.split('/').pop()!
   if (!/\.(ts|js)$/.test(base) || /^index\.(ts|js)$/.test(base)) return null
-  const name = base.split('.')[0]
-  return safeMigrationName(name ?? '')
+  const name = base.split('.')[0]!
+  return safeMigrationName(name)
 }
 
 export function safeMigrationName(name: string): string | null {
@@ -96,7 +96,7 @@ export function idFromRepoPath(
       return safeMigrationName(folder)
     }
     case 'supabase': {
-      const base = rest.split('/')[0] ?? ''
+      const base = rest.split('/')[0]!
       const version = /^(\d{8,})/.exec(base)?.[1]
       return version ? safeMigrationName(version) : null
     }
@@ -178,9 +178,9 @@ export function parsePayloadStatus(text: string): StatusRow[] | null {
     if (cells.length !== header.length) continue
     const record: Record<string, string> = {}
     header.forEach((key, index) => {
-      record[key] = cells[index] ?? ''
+      record[key] = cells[index]!
     })
-    const name = safeMigrationName(record.Name ?? '')
+    const name = safeMigrationName(record.Name!)
     if (!name) continue
     const batch = record.Batch ? Number(record.Batch) : null
     rows.push({ name, batch: Number.isFinite(batch) ? batch : null, ran: record.Ran === 'Yes' })
@@ -253,7 +253,7 @@ export function unknownFromRows(repo: readonly string[], rows: readonly DbRow[])
 function sectionNames(text: string, headers: readonly RegExp[]): string[] | null {
   const lines = text.split(/\r?\n/)
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? ''
+    const line = lines[index]!
     if (!headers.some((pattern) => pattern.test(line))) continue
     const names: string[] = []
     const sameLine = line.split(':').slice(1).join(':')
@@ -262,7 +262,7 @@ function sectionNames(text: string, headers: readonly RegExp[]): string[] | null
       if (name) names.push(name)
     }
     for (let next = index + 1; next < lines.length; next += 1) {
-      const value = (lines[next] ?? '').trim()
+      const value = lines[next]!.trim()
       if (!value) {
         if (names.length > 0) break
         continue

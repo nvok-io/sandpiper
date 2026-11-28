@@ -281,8 +281,7 @@ async function pendingMigrations(input: {
   baseBranch: string | null
   gate: Gate | null
 }): Promise<string[] | null> {
-  const dir = migrationsDirFor(input.project.config, input.tool)
-  if (!dir) halt('Sandpiper does not know which migrations folder to read.')
+  const dir = migrationsDirFor(input.project.config, input.tool)!
 
   if (input.tool === 'payload') {
     return payloadPending(input, dir)
@@ -302,7 +301,6 @@ async function payloadPending(
   dir: string,
 ): Promise<string[] | null> {
   const built = statusCommand(input.project, 'payload', input.url)
-  for (const message of built.warnings) warn(message)
   const ran = await streamCommand({
     cwd: input.project.cwd,
     argv: built.argv,
@@ -388,7 +386,6 @@ async function textPending(
   dir: string,
 ): Promise<string[] | null> {
   const built = statusCommand(input.project, input.tool, input.url)
-  for (const message of built.warnings) warn(message)
   const ran = await streamCommand({
     cwd: input.project.cwd,
     argv: built.argv,
@@ -522,9 +519,7 @@ function printPending(label: string, pending: readonly string[], branch: BranchS
       pendingSet.has(name) ? 'pending' : 'already applied',
     )
   } else {
-    info(
-      `Added by this branch: unknown, ${branch.reason ?? 'the branch set could not be computed'}`,
-    )
+    info(`Added by this branch: unknown, ${branch.reason!}`)
   }
 }
 
@@ -551,7 +546,7 @@ async function mergeGate(cwd: string, label: string): Promise<Gate> {
     ? fetchPullRequest(cwd, branch)
     : { unavailable: 'this checkout is not on a branch' }
   const pr = found.pr ?? null
-  const problems = pr ? prProblems(pr) : [found.unavailable ?? 'no pull request']
+  const problems = pr ? prProblems(pr) : [found.unavailable!]
   if (pr && problems.length === 0) {
     info(`PR #${pr.number}${pr.url ? ` ${pr.url}` : ''}`)
     ok(`PR #${pr.number} is merged and its checks passed`)
@@ -578,8 +573,7 @@ async function reportPayloadRows(
   target: Target,
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
-  const dir = migrationsDirFor(project.config, 'payload')
-  if (!dir) return
+  const dir = migrationsDirFor(project.config, 'payload')!
   const repo = await listMigrationIds(project.cwd, dir, 'payload')
   const db = await readMigrationRows({
     cwd: project.cwd,
