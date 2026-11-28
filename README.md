@@ -20,7 +20,6 @@
 [![Downloads][downloads-image]][npm-url] [![GitHub Actions Workflow Status][build-image]][build-url]
 [![Test coverage][coverage-image]][coverage-url] ![Size][size-image]
 
-
 </div>
 
 An interactive, human-only migration flow for Node.js projects. Named after the Arctic sandpipers,
