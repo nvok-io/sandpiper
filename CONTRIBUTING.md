@@ -47,9 +47,9 @@ reference, and they assert the URL is masked.
 ## Pull requests
 
 Open them ready for review, against `main`. Do not open a draft. One logical change. The description
-says what changed and that `pnpm check` passed. This repo is private, and Derek reviews the pull
-requests. Cursor Bugbot and Cursor Security Review run on every ready pull request; their findings
-get fixed. A Wiz finding with no rule, no file, and no line is ignored.
+says what changed and that `pnpm check` passed. Derek reviews the pull requests. Cursor Bugbot and
+Cursor Security Review run on every ready pull request; their findings get fixed. A Wiz finding with
+no rule, no file, and no line is ignored.
 
 ## Releases
 
