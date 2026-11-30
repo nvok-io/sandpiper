@@ -36,7 +36,7 @@ const managers: readonly Manager[] = [
     yarnMajor: null,
     binary: ['pnpm', 'exec', '--'],
     script: (name) => ['pnpm', 'run', '--silent', name],
-    scriptArgs: (name, args) => ['pnpm', 'run', '--silent', name, '--', ...args],
+    scriptArgs: (name, args) => ['pnpm', 'run', '--silent', name, ...args],
     wrap: ['pnpm', 'exec', '--', 'varlock', 'run', '--'],
   },
   {
@@ -298,7 +298,7 @@ describe('varlock wrapper', () => {
         action: 'status',
       }),
     )
-    expect(status.argv).toEqual(['pnpm', 'run', '--silent', 'payload', '--', 'migrate:status'])
+    expect(status.argv).toEqual(['pnpm', 'run', '--silent', 'payload', 'migrate:status'])
     expect(status.warnings).toEqual([])
 
     const binary = buildCommand(
@@ -387,8 +387,27 @@ describe('payload and supabase invocation', () => {
       'run',
       '--silent',
       'payload',
-      '--',
       'migrate:status',
+    ])
+  })
+
+  it('passes flags to a pnpm script without a literal --, which pnpm would forward to Payload', () => {
+    const args = ['migrate:create', 'add_posts', '--skip-empty']
+    expect(invokePayload('pnpm', null, 'payload', args)).toEqual([
+      'pnpm',
+      'run',
+      '--silent',
+      'payload',
+      ...args,
+    ])
+    // npm removes the `--` before the script runs, and needs it to leave `--skip-empty` alone.
+    expect(invokePayload('npm', null, 'payload', args)).toEqual([
+      'npm',
+      'run',
+      '--silent',
+      'payload',
+      '--',
+      ...args,
     ])
   })
 

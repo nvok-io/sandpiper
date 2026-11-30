@@ -287,7 +287,7 @@ describe('showStatus', () => {
       { answers: [pick('status'), pick('0')], spawn: () => ({ status: 0, stdout: '' }) },
     )
     const command = spawnCommands()[0] ?? ''
-    expect(command).toBe('pnpm run --silent payload -- migrate:status')
+    expect(command).toBe('pnpm run --silent payload migrate:status')
     expect(command).not.toContain('db:migrate')
     const env = getSpawnCalls()[0]?.env
     expect(env?.DATABASE_URI).toBe(SECRET_URL)

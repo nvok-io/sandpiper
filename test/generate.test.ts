@@ -18,7 +18,7 @@ import {
   typed,
   yes,
 } from './support/harness.ts'
-import { getAsked, type SpawnCall, type SpawnResult } from './support/state.ts'
+import { getAsked, getSpawnCalls, type SpawnCall, type SpawnResult } from './support/state.ts'
 
 const cleanSql = "export function up() {\n  return 'select 1'\n}\n"
 
@@ -37,6 +37,10 @@ function writeCreated(cwd: string, names: readonly string[], body = cleanSql): v
   mkdirSync(dir, { recursive: true })
   for (const name of names) writeFileSync(join(dir, name), body)
   writeFileSync(join(dir, 'index.ts'), 'export {}\n')
+}
+
+function createCall(): SpawnCall | undefined {
+  return getSpawnCalls().find((call) => call.args.includes('migrate:create'))
 }
 
 function onGenerate(
@@ -250,6 +254,50 @@ describe('generate files and commit', () => {
     })
     const created = spawnCommands().find((command) => command.includes('migrate:create')) ?? ''
     expect(created.split('migrate:create ')[1]).toBe('--skip-empty')
+  })
+
+  it('keeps --skip-empty a flag when a pnpm project has a payload script', async () => {
+    // pnpm forwards a literal `--` to the script, and Payload reads every argument after it as a
+    // positional. `payload -- migrate:create --skip-empty` named the migration `__skip_empty`.
+    const blank = await makeGitProject({
+      dependencies: { payload: '1.0.0' },
+      installed: { payload: null },
+      scripts: { payload: 'cross-env NODE_OPTIONS=--no-deprecation payload' },
+      files: { 'src/migrations/old.ts': 'export {}\n' },
+    })
+    trackFeature(blank.cwd)
+    await runIn(blank.cwd, {
+      answers: [pick('generate'), typed('')],
+      spawn: onGenerate(blank.cwd),
+    })
+    expect(createCall()?.file).toBe('pnpm')
+    expect(createCall()?.args).toEqual([
+      'run',
+      '--silent',
+      'payload',
+      'migrate:create',
+      '--skip-empty',
+    ])
+
+    const named = await makeGitProject({
+      dependencies: { payload: '1.0.0' },
+      installed: { payload: null },
+      scripts: { payload: 'payload' },
+      files: { 'src/migrations/old.ts': 'export {}\n' },
+    })
+    trackFeature(named.cwd)
+    await runIn(named.cwd, {
+      answers: [pick('generate'), typed('add_posts')],
+      spawn: onGenerate(named.cwd),
+    })
+    expect(createCall()?.args).toEqual([
+      'run',
+      '--silent',
+      'payload',
+      'migrate:create',
+      'add_posts',
+      '--skip-empty',
+    ])
   })
 
   it('removes a folder it created when Payload writes nothing, including after a failed create', async () => {
