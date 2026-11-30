@@ -92,6 +92,38 @@ describe('readSchemaFile', () => {
     await expect(readSchemaFile(huge, '.env.schema')).rejects.toThrow(/too large/)
   })
 
+  it('reads the schema and env files of a project reached through a symlinked directory', async () => {
+    const real = await tempDir()
+    await writeProject(real, {
+      '.env.schema': '# @currentEnv=preview\nDATABASE_URL_STAGING=\n',
+      '.env.preview': `DATABASE_URL_STAGING=${SECRET_URL}\n`,
+    })
+    const linked = join(await tempDir(), 'project')
+    await symlink(real, linked)
+
+    const schemaText = await readSchemaFile(linked, '.env.schema')
+    expect(schemaText).toContain('DATABASE_URL_STAGING=')
+    const target = discoverTargets({ config, schemaText, env: {} }).targets[0]
+    if (!target) throw new Error('missing target')
+    const resolved = await resolveTarget(target, '.env.schema', linked)
+    expect(resolved.url).toBe(SECRET_URL)
+    expect(resolved.masked).toBe(MASKED_URL)
+
+    const outside = await tempDir()
+    await writeFile(join(outside, 'schema'), `DATABASE_URL_STAGING=${SECRET_URL}\n`)
+    await symlink(join(outside, 'schema'), join(real, 'escape.schema'))
+    await expect(readSchemaFile(linked, 'escape.schema')).rejects.toThrow(/inside the project/)
+    await symlink(join(outside, 'schema'), join(real, '.env'))
+    await expect(resolveTarget(target, '.env.schema', linked)).rejects.toThrow(
+      /\.env must stay inside the project/,
+    )
+  })
+
+  it('keeps a project directory that cannot be resolved as given', async () => {
+    const gone = join(await tempDir(), 'gone')
+    expect(await readSchemaFile(gone, '.env.schema')).toBeNull()
+  })
+
   it('reports a schema path that cannot be read', async () => {
     const cwd = await tempDir()
     const hidden = join(cwd, 'hidden')
