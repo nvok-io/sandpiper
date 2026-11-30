@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.1.10](https://github.com/nvok-io/sandpiper/compare/v1.1.9...v1.1.10) (2026-11-30)
+
+### Bug Fixes
+
+* resolve the project root before schema containment checks ([26a7cbb](https://github.com/nvok-io/sandpiper/commit/26a7cbb485c977e6b9ef2527d42c9425c08b6bea))
+
 ## [1.1.9](https://github.com/nvok-io/sandpiper/compare/v1.1.8...v1.1.9) (2026-11-28)
 
 ### Bug Fixes
