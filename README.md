@@ -594,19 +594,18 @@ Pass CLI arguments after the script name, for example `pnpm dev --help`. pnpm is
 ### Project layout
 
 ```
-src/index.ts       Executable entry point: parses argv and maps failures to exit codes
-src/cli.ts         Commander program. The default action runs the migration flow
-src/run.ts         Prompt order, fail-closed checks, and the child environment
-src/project.ts     package.json, scripts, package manager, and tool detection
-src/env.ts         Staging and production URL resolution
-src/command.ts     Script and default-command argv, including the varlock wrapper
-src/execute.ts     Spawns the command and maps its status
+src/               CLI source. src/index.ts is the executable entry point
+test/              Vitest suite. Mocks in setup.ts, project harness in support/
 bin/               Build output
 tsdown.config.ts   Bundler configuration
+vitest.config.ts   Test runner and coverage configuration
 .oxlintrc.json     Linter configuration
 .oxfmtrc.json      Formatter configuration
 assets/            README logo
 ```
+
+The role of each module in `src/` is listed under "Project Structure" in
+[`AGENTS.md`](https://github.com/nvok-io/sandpiper/blob/main/AGENTS.md).
 
 ### Build output
 

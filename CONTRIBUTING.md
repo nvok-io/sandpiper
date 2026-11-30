@@ -34,9 +34,9 @@ and writes `coverage/lcov.info`. `pnpm test:watch` is the local watch loop and i
 
 ## Running the CLI from source
 
-`pnpm dev`, with arguments after the script name (`pnpm dev -- --help`). `pnpm build` then
-`pnpm start` runs the bundle. `--help` and `--version` need neither a `package.json` in the working
-directory nor a TTY. Anything else refuses to run without a TTY.
+`pnpm dev`, with arguments after the script name (`pnpm dev --help`). `pnpm build` then `pnpm start`
+runs the bundle. `--help` and `--version` need neither a `package.json` in the working directory nor
+a TTY. Anything else refuses to run without a TTY.
 
 ## No secrets in a pull request
 
