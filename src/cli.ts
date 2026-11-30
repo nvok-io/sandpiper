@@ -23,6 +23,10 @@ const HELP_AFTER = [
   '',
 ].join('\n')
 
+/**
+ * Builds the Commander program. It accepts only `--help` and `--version`, which need neither a TTY
+ * nor a package.json. Every other run calls `run`, the interactive flow.
+ */
 export function createProgram(): Command {
   const program = new Command()
 

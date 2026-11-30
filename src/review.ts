@@ -17,6 +17,13 @@ const RISKY_SQL = [
 const MAX_REVIEW_BYTES = 1_000_000
 const MAX_PRINTED_LINES = 400
 
+/**
+ * Prints the `up` function of a new migration for review, with risky lines in red: DROP, a column
+ * type change, SET NOT NULL, RENAME, TRUNCATE, and DELETE FROM. It matches line patterns, so it
+ * does not parse SQL and does not read the `down` function. When a line is flagged, or the file is
+ * too large or cannot be read, the person must type `reviewed`. Otherwise they confirm the SQL,
+ * with a default of No. Any other answer cancels and leaves the file in place, uncommitted.
+ */
 export async function reviewSqlFile(absolutePath: string, relativePath: string): Promise<void> {
   console.log(`\nReview ${relativePath}`)
   info(
