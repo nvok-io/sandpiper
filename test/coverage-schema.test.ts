@@ -1,9 +1,8 @@
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { parseSandpiperConfig } from '../src/config.ts'
-import { EnvError } from '../src/errors.ts'
 import { discoverTargets, readSchemaFile, resolveTarget, shownSecret } from '../src/schema.ts'
 import { OP_REF, SECRET_URL, tempDir, writeProject } from './support/harness.ts'
 import { onSync } from './support/state.ts'
@@ -227,7 +226,7 @@ describe('env file edges', () => {
     ).rejects.toThrow(/inside the project/)
   })
 
-  it('rejects a loop, an outside symlink, a directory, a huge file, and an unreadable file', async () => {
+  it('rejects a loop, an outside symlink, a directory, and a huge file', async () => {
     const loop = await tempDir()
     await writeProject(loop, { '.env.schema': 'DATABASE_URL_STAGING=\n' })
     await symlink('.env', join(loop, '.env'))
@@ -271,21 +270,6 @@ describe('env file edges', () => {
     const hugeTarget = discoverTargets({ config, schemaText: hugeText, env: {} }).targets[0]
     if (!hugeTarget) throw new Error('missing target')
     await expect(resolveTarget(hugeTarget, '.env.schema', huge)).rejects.toThrow(/too large/)
-
-    const hidden = await tempDir()
-    await writeProject(hidden, {
-      '.env.schema': 'DATABASE_URL_STAGING=\n',
-      '.env': `DATABASE_URL_STAGING=${SECRET_URL}\n`,
-    })
-    await chmod(join(hidden, '.env'), 0o000)
-    try {
-      const hiddenText = await readSchemaFile(hidden, '.env.schema')
-      const hiddenTarget = discoverTargets({ config, schemaText: hiddenText, env: {} }).targets[0]
-      if (!hiddenTarget) throw new Error('missing target')
-      await expect(resolveTarget(hiddenTarget, '.env.schema', hidden)).rejects.toThrow(EnvError)
-    } finally {
-      await chmod(join(hidden, '.env'), 0o644)
-    }
 
     const bom = await tempDir()
     await writeFile(

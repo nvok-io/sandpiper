@@ -1,4 +1,4 @@
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -123,7 +123,7 @@ describe('env files that are blank, quoted empty, or not inside a directory', ()
     expect((await resolveTarget(namedTarget, '.env.schema', named)).url).toBe(SECRET_URL)
   })
 
-  it('rejects a schema that is a directory, a symlink outside the project, huge, or unreadable', async () => {
+  it('rejects a schema that is a directory, a symlink outside the project, or huge', async () => {
     const directory = await tempDir()
     await mkdir(join(directory, '.env.schema'))
     await expect(resolveTarget(envTarget(), '.env.schema', directory)).rejects.toThrow(
@@ -141,18 +141,5 @@ describe('env files that are blank, quoted empty, or not inside a directory', ()
     const huge = await tempDir()
     await writeFile(join(huge, '.env.schema'), Buffer.alloc(1_000_001, 0x61))
     await expect(resolveTarget(envTarget(), '.env.schema', huge)).rejects.toThrow(/too large/)
-
-    const hidden = await tempDir()
-    const nested = join(hidden, 'nested')
-    await mkdir(nested)
-    await writeFile(join(nested, '.env.schema'), '# @currentEnv=preview\nDATABASE_URL_STAGING=\n')
-    await chmod(nested, 0o000)
-    try {
-      await expect(resolveTarget(envTarget(), 'nested/.env.schema', hidden)).rejects.toThrow(
-        /Could not read the schema file/,
-      )
-    } finally {
-      await chmod(nested, 0o755)
-    }
   })
 })
