@@ -24,6 +24,12 @@ export type PullRequest = {
 
 const PR_FIELDS = 'number,url,state,mergeStateStatus,statusCheckRollup,headRefOid'
 
+/**
+ * Lists why a pull request fails the merge gate: it is not merged, it reports no status checks, or
+ * some checks are not green. Each entry is a fragment for a warning line, and an empty list means
+ * the pull request passes. A check run passes when it completed as success, neutral, or skipped. A
+ * commit status passes only as success.
+ */
 export function prProblems(pr: PullRequest): string[] {
   const problems: string[] = []
   if (pr.state !== 'MERGED') {
@@ -46,6 +52,12 @@ export function prProblems(pr: PullRequest): string[] {
   return problems
 }
 
+/**
+ * Reads a branch's pull request with `gh pr view --json`. Returns `{ pr }`, or `{ unavailable }`
+ * with a short lowercase reason that fits after a colon. That covers a detached or unsafe branch
+ * name, a missing or signed-out `gh`, no pull request, and output that is not JSON. Text from `gh`
+ * has its URLs redacted before it is returned.
+ */
 export function fetchPullRequest(
   cwd: string,
   branch: string,
@@ -79,6 +91,13 @@ export function fetchPullRequest(
   }
 }
 
+/**
+ * Formats the one-line migrate log:
+ * `sandpiper apply | when | label | host | outcome | names | user`. `null` names read `(unknown)`
+ * and an empty list reads `(none)`. Each field is sanitized and any `|` becomes `/`, so the fields
+ * stay separable. Pass `loggedHost()` as the host. The line goes to the terminal and the pull
+ * request, and it never carries a real host.
+ */
 export function applyLogLine(input: {
   when: string
   label: string
@@ -102,6 +121,12 @@ export function applyLogLine(input: {
     .join(' | ')
 }
 
+/**
+ * Prints the migrate log line and posts it on the branch's pull request with `gh pr comment`. It
+ * uses `knownPr` when the merge gate already found the pull request, and looks it up by branch
+ * otherwise. When it cannot post, it says why and asks the person to paste the line into the pull
+ * request. It never throws, so recording cannot change the apply's outcome.
+ */
 export function recordApply(input: {
   cwd: string
   host: string

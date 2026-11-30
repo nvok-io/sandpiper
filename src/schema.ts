@@ -53,15 +53,22 @@ export type Target = {
 
 const OP_REF = /^op:\/\/[A-Za-z0-9][A-Za-z0-9._~:/?#@!$&*+,;=%|-]*$/
 
+/**
+ * Reports whether a value is a usable 1Password `op://` reference that is safe to pass to
+ * `op read`: at most 500 characters of reference-safe text, with no `..` and no leading `-`.
+ */
 export function isOpRef(value: string): boolean {
   return (
     value.length <= 500 && OP_REF.test(value) && !value.includes('..') && !value.startsWith('-')
   )
 }
 
-// `op://` anywhere in the expression (including inside op() or fallback()) is
-// resolved with `op read`. A plain or quoted URI is used as text. Anything else
-// is a varlock function this tool does not run.
+/**
+ * Classifies a raw value from the environment or the schema. `op://` anywhere in the expression
+ * (including inside op() or fallback()) is resolved with `op read`. A plain or quoted URI is used
+ * as text, and a blank value is `empty`. Anything else is a varlock function this tool does not
+ * run, so it is `unsupported`.
+ */
 export function classifyValue(raw: string): Classified {
   const op = /op:\/\/[^\s"')]+/.exec(raw)
   const ref = op?.[0]
@@ -78,6 +85,11 @@ export function classifyValue(raw: string): Classified {
   return { kind: 'unsupported' }
 }
 
+/**
+ * Parses schema text into its `KEY=value` items, each with the comment lines directly above it as
+ * its decorators. A blank line clears those comments. `@defaultSensitive=true` in a comment before
+ * the first item sets `defaultSensitive`. Throws an `EnvError` for more than 20,000 lines.
+ */
 export function parseSchema(text: string): ParsedSchema {
   const items = new Map<string, SchemaItem>()
   let pending: string[] = []
@@ -111,6 +123,7 @@ export function parseSchema(text: string): ParsedSchema {
   return { items, defaultSensitive }
 }
 
+/** Turns a target token into its menu label, as `STAGING` to `Staging` and `QA_EU` to `Qa Eu`. */
 export function labelFromToken(token: string): string {
   return token
     .toLowerCase()
@@ -120,6 +133,10 @@ export function labelFromToken(token: string): string {
     .join(' ')
 }
 
+/**
+ * Turns a target label into its token, as `Staging` to `STAGING` and `qa eu` to `QA_EU`. Each run
+ * of other characters becomes one `_`.
+ */
 export function tokenFromLabel(label: string): string {
   return label
     .trim()
@@ -128,15 +145,19 @@ export function tokenFromLabel(label: string): string {
     .toUpperCase()
 }
 
+/**
+ * Reports whether a label is `production`, ignoring case and surrounding spaces. Production
+ * requires a merged pull request by default, and Migrate asks for an extra confirm.
+ */
 export function isProductionLabel(label: string): boolean {
   return /^production$/i.test(label.trim())
 }
 
 /**
- * Reads the schema file at `schemaFile` under the project in `cwd`.
- * Returns null when the file does not exist. Throws `EnvError` when the path,
- * or a symlink along it, leads outside the project, or the file is not a
- * regular file under 1 MB.
+ * Reads the schema file at `schemaFile` under the project in `cwd`, or returns `null` when the file
+ * does not exist. A leading BOM is dropped. Throws an `EnvError` when the path, or a symlink along
+ * it, leads outside the project, or when the file is not a regular file under 1 MB or cannot be
+ * read.
  */
 export async function readSchemaFile(cwd: string, schemaFile: string): Promise<string | null> {
   const root = await physicalRoot(cwd)
@@ -167,6 +188,16 @@ export async function readSchemaFile(cwd: string, schemaFile: string): Promise<s
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
+/**
+ * Finds the database targets the person can pick. With `sandpiper.targets`, each configured
+ * variable becomes a target. Otherwise every `<dbEnvVar>_<TARGET>_UNPOOLED` or
+ * `<dbEnvVar>_<TARGET>` in the environment or the schema does, preferring the unpooled name, with
+ * Staging first, then Production, then the rest by name. The environment wins over the schema. Each
+ * target also carries its `extraEnvVars` as `<NAME>_<TARGET>`.
+ *
+ * Nothing is resolved here. An `op://` reference stays a reference, and a blank schema value is
+ * read from env files only after the pick. `warnings` names each variable that was skipped and why.
+ */
 export function discoverTargets(input: {
   config: SandpiperConfig
   schemaText: string | null
@@ -184,6 +215,10 @@ export function discoverTargets(input: {
   return { targets, warnings }
 }
 
+/**
+ * Returns the refusal shown when no target is usable, worded for the default convention, a custom
+ * `dbEnvVar` or `schemaFile`, or `sandpiper.targets`.
+ */
 export function missingTargetsMessage(config: SandpiperConfig): string {
   if (config.targets) {
     return 'None of the "sandpiper.targets" variables in package.json is usable.'
@@ -199,6 +234,11 @@ export function missingTargetsMessage(config: SandpiperConfig): string {
   return `No database target is available. Add ${config.dbEnvVar}_<TARGET>_UNPOOLED to the environment or to ${config.schemaFile}, or name targets in package.json under "sandpiper.targets".`
 }
 
+/**
+ * Warns when `dbEnvVar` is set in this shell, because varlock lets the shell value win over the
+ * schema and a dev server would push schema changes to that database. Returns no warnings when it
+ * is unset. Only an `op://` value is shown. A URL is never printed.
+ */
 export function shellOverrideWarnings(
   dbEnvVar: string,
   schemaFile: string,
@@ -214,6 +254,16 @@ export function shellOverrideWarnings(
   ]
 }
 
+/**
+ * Resolves the picked target's URL and its extra variables. Call it only after the person picks the
+ * target. It never reads another target's secret. An `op://` reference is read with `op read`, a
+ * literal is used as is, and a blank schema value is read from `.env`, `.env.local`, and the
+ * current environment's `.env.<env>` and `.env.<env>.local` next to the schema, later files
+ * winning.
+ *
+ * Throws an `EnvError` when the URL cannot be resolved. An extra variable that cannot be resolved
+ * is skipped with a warning, and the project's own value is used. Never print `url` or `masked`.
+ */
 export async function resolveTarget(
   target: Target,
   schemaFile: string,
@@ -264,6 +314,10 @@ export async function resolveTarget(
   return { url, masked: maskUri(url), extras, warnings }
 }
 
+/**
+ * Returns how the target menu shows a value: an `op://` reference as itself, a literal URI as
+ * `(set)`, and a blank schema value as `(env file)`. It never returns the URL.
+ */
 export function shownSecret(value: Resolvable): string {
   if (value.kind === 'op') return value.ref
   if (value.kind === 'envfile') return '(env file)'

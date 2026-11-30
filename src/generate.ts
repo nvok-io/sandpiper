@@ -21,6 +21,18 @@ import { shellOverrideWarnings } from './schema.ts'
 
 import type { DetectedProject } from './project.ts'
 
+/**
+ * Runs Generate for a Payload project. It checks that the migration can be its own commit on a
+ * current branch, regenerates types and the import map, runs `payload migrate:create`, shows the
+ * new SQL for review, and offers to commit and push the migration on its own. No database is read
+ * or written.
+ *
+ * It refuses when the project does not depend on `payload` or only uses the MongoDB adapter, when
+ * other files are staged, when the branch is behind the base branch, or when the migrations folder
+ * has uncommitted changes. A failed child step stops with that step's exit code. When the base
+ * branch cannot be fetched or compared, it continues only after a confirm. When Payload finds no
+ * schema change, no migration is created.
+ */
 export async function generate(project: DetectedProject): Promise<void> {
   if (!project.tools.includes('payload')) {
     halt('Generate is only available for Payload. This project does not depend on payload.')

@@ -49,6 +49,13 @@ try {
 }
 `
 
+/**
+ * Reads the `payload_migrations` rows through `payload run` and a temporary read-only script.
+ * `argv` is the `payload run` command without a script path. The script is written under
+ * `node_modules/.cache/sandpiper`, run with `PAYLOAD_MIGRATING=true` and its output hidden, and
+ * deleted afterwards. `missingTable` is true when the table does not exist yet. A failure returns
+ * `{ ok: false, error }` with a short reason that has its URLs redacted.
+ */
 export async function readMigrationRows(input: {
   cwd: string
   argv: string[]

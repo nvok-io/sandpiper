@@ -52,6 +52,14 @@ type BranchSet = {
   base: string | null
 }
 
+/**
+ * Runs Status against one target. It resolves only that target's URL, names the connection by
+ * variable, and runs the project's script or the tool's status command with the URL set on that
+ * child only. A script that is `payload migrate` runs `migrate:status` instead, so Status never
+ * applies. For the default Payload, Prisma, and Supabase CLI commands it then reports migrations
+ * the database has that the checkout does not. It ends with `That was <label>.` and sets
+ * `process.exitCode` to the status command's exit code.
+ */
 export async function showStatus(input: {
   project: DetectedProject
   tool: ToolId | null
@@ -103,6 +111,18 @@ export async function showStatus(input: {
   process.exitCode = ran.status
 }
 
+/**
+ * Runs Migrate against one target. A target with `requiresMerge` first needs a merged pull request
+ * with green checks, or the typed phrase `skip merge check`. For Payload, Prisma, and the Supabase
+ * CLI it lists the pending migrations first. It refuses when it cannot tell which migrations are
+ * pending, when the database records migrations the checkout lacks, or when Payload's dev mode
+ * pushed to it. Pending migrations from other branches need `apply all`, and Payload rows that
+ * cannot be read need `unchecked`. A target that is up to date stops with exit 0.
+ *
+ * Production asks `Apply migrations to production?` with a default of No, and every target then
+ * needs its label typed. After the apply it records the outcome on the pull request and, when the
+ * tool is known, runs status again. `process.exitCode` is the apply's exit code.
+ */
 export async function applyMigrations(input: {
   project: DetectedProject
   tool: ToolId | null
@@ -248,6 +268,12 @@ export async function applyMigrations(input: {
   process.exitCode = 0
 }
 
+/**
+ * Refuses Migrate when a guarded migrations folder has uncommitted changes, or when git cannot
+ * check it, so a database never records a migration the repository does not have. It warns when
+ * those migrations are not pushed or the branch has no upstream. Drizzle's folder is checked only
+ * when `sandpiper.migrationsDir` is set.
+ */
 export async function refuseDirtyTree(
   project: DetectedProject,
   tool: ToolId | null,

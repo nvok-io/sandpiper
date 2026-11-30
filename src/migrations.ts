@@ -21,6 +21,11 @@ export type DbRow = {
 
 const DEV_ROW = 'dev'
 
+/**
+ * Returns the folder a tool keeps migrations in by default: `src/migrations` for Payload,
+ * `prisma/migrations` for Prisma, and `supabase/migrations` for the Supabase CLI. Drizzle sets its
+ * folder in `drizzle.config`, which Sandpiper does not load, so it returns `null`.
+ */
 export function defaultMigrationsDir(tool: ToolId): string | null {
   switch (tool) {
     case 'payload':
@@ -36,12 +41,21 @@ export function defaultMigrationsDir(tool: ToolId): string | null {
   }
 }
 
+/**
+ * Returns the configured `migrationsDir`, or else the tool's default folder. `null` means Sandpiper
+ * does not know where the migrations are.
+ */
 export function migrationsDirFor(config: SandpiperConfig, tool: ToolId | null): string | null {
   if (config.migrationsDir) return config.migrationsDir
   if (!tool) return null
   return defaultMigrationsDir(tool)
 }
 
+/**
+ * Returns the migrations folders that Migrate checks for uncommitted changes. That is the
+ * configured folder, the selected tool's default, or, when no tool is selected, the default folder
+ * of every detected tool. Drizzle adds none.
+ */
 export function guardDirs(
   config: SandpiperConfig,
   tool: ToolId | null,
@@ -60,10 +74,20 @@ export function guardDirs(
   return dirs
 }
 
+/**
+ * Reports whether a `payload_migrations` row is the `dev` row with batch -1 that Payload's dev mode
+ * writes when it pushes the schema. Migrate refuses a database that has it, and the pending and
+ * unknown lists ignore it.
+ */
 export function isDevRow(row: DbRow): boolean {
   return row.name === DEV_ROW && Number(row.batch) === -1
 }
 
+/**
+ * Returns the migration name for a Payload migration file: the base name up to its first dot.
+ * Returns `null` for a file that is not `.ts` or `.js`, for `index.ts` or `index.js`, and for a
+ * name that `safeMigrationName` rejects.
+ */
 export function payloadMigrationName(file: string): string | null {
   const base = file.split('/').pop()!
   if (!/\.(ts|js)$/.test(base) || /^index\.(ts|js)$/.test(base)) return null
@@ -71,12 +95,23 @@ export function payloadMigrationName(file: string): string | null {
   return safeMigrationName(name)
 }
 
+/**
+ * Returns `name` when it is safe to print and compare, or `null`. A safe name starts with a letter
+ * or digit, has at most 161 letters, digits, `_`, `.`, or `-`, and contains no `..`, so nothing
+ * URL-like reaches the terminal.
+ */
 export function safeMigrationName(name: string): string | null {
   if (name.includes('://') || name.includes('@') || name.includes('..')) return null
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,160}$/.test(name)) return null
   return name
 }
 
+/**
+ * Maps a repository path under `migrationsDir` to the tool's migration ID: the Payload file name,
+ * the Prisma migration folder, or the leading digits of a Supabase file. Returns `null` for a path
+ * outside the folder, a nested Payload path, Prisma's `migration_lock.toml`, any Drizzle path, or
+ * an unsafe name.
+ */
 export function idFromRepoPath(
   tool: ToolId,
   migrationsDir: string,
@@ -107,6 +142,11 @@ export function idFromRepoPath(
   }
 }
 
+/**
+ * Reads the migrations folder and maps each migration ID to its repository path. For Prisma that
+ * path is the folder's `migration.sql`. A missing folder returns an empty map. Throws a
+ * `ProjectError` when `dir` is outside the project or cannot be read.
+ */
 export async function listMigrationIds(
   cwd: string,
   dir: string,
@@ -145,6 +185,10 @@ export async function listMigrationIds(
   return found
 }
 
+/**
+ * Turns file paths from git into the sorted, de-duplicated migration IDs they add. Paths that are
+ * not migrations are dropped.
+ */
 export function namesFromAddedFiles(
   tool: ToolId,
   migrationsDir: string,
@@ -159,8 +203,11 @@ export function namesFromAddedFiles(
   return [...names].toSorted()
 }
 
-// `payload migrate:status` prints a Name / Batch / Ran table. Null means the
-// table was not there, which is different from an empty migration list.
+/**
+ * Parses the Name / Batch / Ran table that `payload migrate:status` prints. Rows with an unsafe
+ * name are dropped, and `No migrations found` or `No pending migrations` without a table is an
+ * empty list. Null means the table was not there, which is different from an empty migration list.
+ */
 export function parsePayloadStatus(text: string): StatusRow[] | null {
   const plain = stripAnsi(text)
   let header: string[] | undefined
@@ -190,6 +237,11 @@ export function parsePayloadStatus(text: string): StatusRow[] | null {
   return null
 }
 
+/**
+ * Parses Prisma's status output into pending migrations and migrations the database has that the
+ * folder does not. Returns `null` when the output has neither list nor an up-to-date message, so
+ * the caller refuses instead of guessing.
+ */
 export function parsePrismaStatus(text: string): { pending: string[]; unknown: string[] } | null {
   const plain = stripAnsi(text)
   const pending = sectionNames(plain, [
@@ -212,6 +264,10 @@ export function parsePrismaStatus(text: string): { pending: string[]; unknown: s
   return { pending: pending ?? [], unknown: unknown ?? [] }
 }
 
+/**
+ * Parses the Local / Remote table from `supabase migration list`. A version only in Local is
+ * pending, and one only in Remote is unknown. Returns `null` when no table header was found.
+ */
 export function parseSupabaseStatus(text: string): { pending: string[]; unknown: string[] } | null {
   const plain = stripAnsi(text)
   let localIndex = -1
@@ -237,11 +293,20 @@ export function parseSupabaseStatus(text: string): { pending: string[]; unknown:
   return { pending, unknown }
 }
 
+/**
+ * Returns the repository migrations that have no row in the migrations table, in repository order.
+ * The `dev` row is ignored.
+ */
 export function pendingFromRows(repo: readonly string[], rows: readonly DbRow[]): string[] {
   const ran = new Set(rows.filter((row) => !isDevRow(row)).map((row) => row.name))
   return repo.filter((name) => !ran.has(name))
 }
 
+/**
+ * Returns the migrations the database records that the repository does not have, sorted and without
+ * duplicates. The `dev` row is ignored, and a name that is not safe to print reads
+ * `(unreadable name)`.
+ */
 export function unknownFromRows(repo: readonly string[], rows: readonly DbRow[]): string[] {
   const repoSet = new Set(repo)
   const names = rows

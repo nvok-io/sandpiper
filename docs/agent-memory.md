@@ -16,12 +16,9 @@ full procedures and rationale.
 
 <!-- Format: [Scope] When X happens, check Y first. Source: path or check. -->
 
-- [Tests] When schema tests fail locally with `The schema file must stay inside the project.`, check
-  whether `$TMPDIR` is a symlinked path (macOS `/tmp` is). `readSchemaFile` resolves the schema file
-  with `realpath` but not the root, and the harness passes the unresolved temp path as `cwd`. Run
-  `TMPDIR="$(cd "$TMPDIR" && pwd -P)" pnpm check`. Linux CI is unaffected. Source: `src/schema.ts`
-  `readSchemaFile`, reproduced 2026-11-29 (16 failures, all pass with the resolved path).
 - [Build] When `pnpm check` leaves `bin/sandpiper.mjs` modified, check the embedded version first.
   `pnpm release` bumps `package.json` after the last build, so the tracked bundle carries the
-  previous version (1.1.8 at `v1.1.9`). Keep that one-line diff out of unrelated PRs; `publish.yml`
-  rebuilds from the tag. Source: commit `1cdb206`.
+  previous version until a source change rebuilds it (it said 1.1.8 at `v1.1.9` until #21). Keep a
+  version-only diff out of unrelated PRs. PRs that change `src/` commit the rebuilt bundle, and
+  `publish.yml` rebuilds from the tag either way. Source: commits `1cdb206`, `eb38cc1`, `0dd29f8`,
+  `26a7cbb`.
