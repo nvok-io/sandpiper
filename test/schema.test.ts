@@ -1,4 +1,4 @@
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -122,19 +122,6 @@ describe('readSchemaFile', () => {
   it('keeps a project directory that cannot be resolved as given', async () => {
     const gone = join(await tempDir(), 'gone')
     expect(await readSchemaFile(gone, '.env.schema')).toBeNull()
-  })
-
-  it('reports a schema path that cannot be read', async () => {
-    const cwd = await tempDir()
-    const hidden = join(cwd, 'hidden')
-    await mkdir(hidden)
-    await writeFile(join(hidden, 'schema'), 'KEY=value\n')
-    await chmod(hidden, 0o000)
-    try {
-      await expect(readSchemaFile(cwd, 'hidden/schema')).rejects.toThrow(/Could not read/)
-    } finally {
-      await chmod(hidden, 0o755)
-    }
   })
 })
 

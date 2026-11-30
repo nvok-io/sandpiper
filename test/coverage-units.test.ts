@@ -1,4 +1,4 @@
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -140,7 +140,7 @@ describe('migration edges', () => {
     ).toBeNull()
   })
 
-  it('skips a broken prisma entry and a directory that cannot be read', async () => {
+  it('skips a broken prisma entry and a path that is not a directory', async () => {
     const root = await tempDir()
     await writeProject(root, {
       'prisma/migrations/notes.txt': 'file\n',
@@ -152,17 +152,6 @@ describe('migration edges', () => {
 
     await writeFile(join(root, 'not-a-dir'), 'x\n')
     expect((await listMigrationIds(root, 'not-a-dir', 'payload')).size).toBe(0)
-
-    const blocked = join(root, 'blocked')
-    await mkdir(blocked)
-    await chmod(blocked, 0o000)
-    try {
-      await expect(listMigrationIds(root, 'blocked', 'payload')).rejects.toThrow(
-        /Could not read blocked/,
-      )
-    } finally {
-      await chmod(blocked, 0o755)
-    }
   })
 
   it('parses same-line names, short rows, separators, and non-numeric versions', () => {

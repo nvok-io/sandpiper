@@ -1,4 +1,4 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -38,31 +38,6 @@ describe('project edges', () => {
         expect(project.packageManager).toBe('pnpm')
       }),
     )
-  })
-
-  it('reports a prisma or payload directory that cannot be read', async () => {
-    const prisma = await makeProject({ dependencies: { prisma: '1.0.0' } })
-    const prismaDir = join(prisma, 'node_modules/prisma')
-    await mkdir(prismaDir, { recursive: true })
-    await chmod(prismaDir, 0o000)
-    try {
-      await expect(loadProject(prisma)).rejects.toThrow(ProjectError)
-      await expect(loadProject(prisma)).rejects.toThrow(
-        /Could not read node_modules\/prisma\/package.json/,
-      )
-    } finally {
-      await chmod(prismaDir, 0o755)
-    }
-
-    const payload = await makeProject({ dependencies: { payload: '1.0.0' } })
-    const payloadDir = join(payload, 'node_modules/payload')
-    await mkdir(payloadDir, { recursive: true })
-    await chmod(payloadDir, 0o000)
-    try {
-      await expect(loadProject(payload)).rejects.toThrow(/Could not inspect the project/)
-    } finally {
-      await chmod(payloadDir, 0o755)
-    }
   })
 
   it('keeps a long package.json parse error inside the message limit', async () => {

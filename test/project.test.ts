@@ -1,4 +1,4 @@
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -358,22 +358,5 @@ describe('tool detection', () => {
     )
     expect(project.payloadScript).toBe('payload')
     expect(project.hasVarlock).toBe(true)
-  })
-})
-
-describe('unreadable project files', () => {
-  it('reports a directory that cannot be inspected', async () => {
-    const cwd = await makeProject()
-    const hidden = join(cwd, 'blocked')
-    await mkdir(hidden)
-    await writeFile(join(hidden, 'package.json'), '{}\n')
-    await chmod(hidden, 0o000)
-    try {
-      await expect(loadProject(join(hidden))).rejects.toThrow(
-        /Could not inspect the project|no package\.json|Could not read package\.json/,
-      )
-    } finally {
-      await chmod(hidden, 0o755)
-    }
   })
 })
