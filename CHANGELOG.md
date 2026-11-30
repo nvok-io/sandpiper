@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file. See [commit-and-tag-version](https://github.com/absolute-version/commit-and-tag-version) for commit guidelines.
 
+## [1.2.0](https://github.com/nvok-io/sandpiper/compare/v1.1.10...v1.2.0) (2026-11-30)
+
+### Bug Fixes
+
+* pass Payload arguments to a pnpm script without a literal -- ([ba80519](https://github.com/nvok-io/sandpiper/commit/ba80519fed7a23ea3915993bbd3c4e60475afacb))
+
 ## [1.1.10](https://github.com/nvok-io/sandpiper/compare/v1.1.9...v1.1.10) (2026-11-30)
 
 ### Bug Fixes
