@@ -22,3 +22,7 @@ full procedures and rationale.
   version-only diff out of unrelated PRs. PRs that change `src/` commit the rebuilt bundle, and
   `publish.yml` rebuilds from the tag either way. Source: commits `1cdb206`, `eb38cc1`, `0dd29f8`,
   `26a7cbb`.
+- [Tests] When a test needs a path that cannot be read, inject the errno with the one-shot controls
+  in `test/coverage-fs.test.ts` instead of `chmod 000`. Root ignores mode bits, and Claude Code
+  cloud sessions run as root, so `chmod` tests pass in CI but fail there. Source:
+  `test/coverage-fs.test.ts` ("paths the operating system refuses to read").
