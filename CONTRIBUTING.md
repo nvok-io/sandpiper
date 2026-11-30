@@ -34,9 +34,9 @@ and writes `coverage/lcov.info`. `pnpm test:watch` is the local watch loop and i
 
 ## Running the CLI from source
 
-`pnpm dev`, with arguments after the script name (`pnpm dev -- --help`). `pnpm build` then
-`pnpm start` runs the bundle. `--help` and `--version` need neither a `package.json` in the working
-directory nor a TTY. Anything else refuses to run without a TTY.
+`pnpm dev`, with arguments after the script name (`pnpm dev --help`). `pnpm build` then `pnpm start`
+runs the bundle. `--help` and `--version` need neither a `package.json` in the working directory nor
+a TTY. Anything else refuses to run without a TTY.
 
 ## No secrets in a pull request
 
@@ -47,9 +47,9 @@ reference, and they assert the URL is masked.
 ## Pull requests
 
 Open them ready for review, against `main`. Do not open a draft. One logical change. The description
-says what changed and that `pnpm check` passed. This repo is private, and Derek reviews the pull
-requests. Cursor Bugbot and Cursor Security Review run on every ready pull request; their findings
-get fixed. A Wiz finding with no rule, no file, and no line is ignored.
+says what changed and that `pnpm check` passed. Derek reviews the pull requests. Cursor Bugbot and
+Cursor Security Review run on every ready pull request; their findings get fixed. A Wiz finding with
+no rule, no file, and no line is ignored.
 
 ## Releases
 

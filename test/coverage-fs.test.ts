@@ -14,6 +14,7 @@ const fsControl = vi.hoisted(() => ({
   statCode: '' as string,
   statSuffix: '',
   realpathThrow: null as unknown,
+  realpathSuffix: '',
   streamMissing: false,
 }))
 
@@ -22,7 +23,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     realpath: async (...args: Parameters<typeof actual.realpath>) => {
-      if (fsControl.realpathThrow !== null) {
+      if (fsControl.realpathThrow !== null && String(args[0]).endsWith(fsControl.realpathSuffix)) {
         const error = fsControl.realpathThrow
         fsControl.realpathThrow = null
         throw error
@@ -112,6 +113,7 @@ describe('filesystem races the schema reader cannot see twice', () => {
     const cwd = await tempDir()
     await writeFile(join(cwd, '.env.schema'), 'DATABASE_URL_STAGING=\n')
     fsControl.realpathThrow = 'not-an-error'
+    fsControl.realpathSuffix = '.env.schema'
     await expect(readSchemaFile(cwd, '.env.schema')).rejects.toThrow(/Could not read \.env\.schema/)
 
     await writeProject(cwd, {

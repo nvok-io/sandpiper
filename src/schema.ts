@@ -154,12 +154,13 @@ export function isProductionLabel(label: string): boolean {
 }
 
 /**
- * Reads the schema file, or returns `null` when it does not exist. A leading BOM is dropped. Throws
- * an `EnvError` when the path or its symlink target leaves the project, or when it is not a file,
- * is over 1 MB, or cannot be read.
+ * Reads the schema file at `schemaFile` under the project in `cwd`, or returns `null` when the file
+ * does not exist. A leading BOM is dropped. Throws an `EnvError` when the path, or a symlink along
+ * it, leads outside the project, or when the file is not a regular file under 1 MB or cannot be
+ * read.
  */
 export async function readSchemaFile(cwd: string, schemaFile: string): Promise<string | null> {
-  const root = resolve(cwd)
+  const root = await physicalRoot(cwd)
   const absolute = resolve(root, schemaFile)
   if (!isInside(root, absolute)) {
     throw new EnvError('The schema file must stay inside the project.', 1)
@@ -581,8 +582,21 @@ async function materializeFileValue(raw: string, key: string): Promise<string | 
   return null
 }
 
+// Files are checked by their realpath, so the root they must stay inside is
+// too. Otherwise a project reached through a symlinked directory (macOS /tmp
+// and /var) would seem to hold none of its own files. A root that cannot be
+// resolved is kept as given, which is the lexical check this replaced.
+async function physicalRoot(cwd: string): Promise<string> {
+  const root = resolve(cwd)
+  try {
+    return await realpath(root)
+  } catch {
+    return root
+  }
+}
+
 async function envFileContext(cwd: string, schemaFile: string): Promise<EnvFiles> {
-  const projectRoot = resolve(cwd)
+  const projectRoot = await physicalRoot(cwd)
   const schemaPath = resolve(projectRoot, schemaFile)
   if (!isInside(projectRoot, schemaPath)) {
     throw new EnvError('The schema file must stay inside the project.', 1)
