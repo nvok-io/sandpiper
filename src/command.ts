@@ -32,9 +32,22 @@ const SUPABASE_SCRIPT_WARNING =
 const NO_COMMAND =
   'No db:migrate or migrate script found, and no supported tool (Prisma, Drizzle, Payload, or Supabase) was detected.'
 
-// `payloadVercelPostgres` does not change argv. The caller sets DATABASE_URL, and for a
-// Payload child also DATABASE_URI and (when that flag is set) POSTGRES_URL, including
-// when the child is a user script. The command line is not returned for display.
+/**
+ * Builds the argv for Status or Migrate. A `db:migrate` or `migrate` script runs through the
+ * package manager with nothing appended. Without one, the tool's default command runs the installed
+ * binary and, where the tool reads one, passes the URL as a flag (`--db`, `--url`, or `--remote=`).
+ * When the project has varlock, the argv is wrapped in `varlock run` unless the script already
+ * names varlock or the child is the Payload CLI, which loads varlock itself. Status never runs a
+ * script whose text is `payload migrate`. It runs `payload migrate:status` instead.
+ *
+ * `warnings` holds sentences to print before the command runs. Throws when there is no script and
+ * no tool, or when the Prisma CLI version cannot be read.
+ *
+ * `payloadVercelPostgres` does not change argv. The caller sets DATABASE_URL, and for a Payload
+ * child also DATABASE_URI and (when that flag is set) POSTGRES_URL, including when the child is a
+ * user script. The command line is not returned for display. Never print `argv`, because a default
+ * command carries the URL.
+ */
 export function buildCommand(input: BuildCommandInput): BuiltCommand {
   const warnings: string[] = []
   const effective = withoutPayloadApplyOnStatus(input)
@@ -89,9 +102,12 @@ function invokesPayload(command: string): boolean {
   return /(?:^|[^\w@-])payload(?=$|[^\w-])/.test(command)
 }
 
-// The apply command is the Payload CLI whose subcommand is `migrate`, not
-// `migrate:status` or `migrate:create`. Flags may sit between the binary and
-// that subcommand, including a flag that takes the next token as its value.
+/**
+ * Reports whether a script runs Payload's apply command. That is the Payload CLI whose subcommand
+ * is `migrate`, not `migrate:status` or `migrate:create`. Flags may sit between the binary and that
+ * subcommand, including a flag that takes the next token as its value. Status uses it so that it
+ * never applies through a project script.
+ */
 export function isPayloadApplyCommand(command: string): boolean {
   if (typeof command !== 'string') return false
   const tokens = command
@@ -106,6 +122,12 @@ export function isPayloadApplyCommand(command: string): boolean {
   return false
 }
 
+/**
+ * Reports whether the child process will be the Payload CLI: a script that invokes `payload` as its
+ * own argument, or no script with Payload as the tool. A package name such as
+ * `@payloadcms/db-postgres` in a script does not count. The caller then also sets DATABASE_URI, and
+ * POSTGRES_URL for Vercel Postgres, on the child.
+ */
 export function spawnsPayload(script: { command: string } | null, tool: ToolId | null): boolean {
   if (script && invokesPayload(script.command)) return true
   return script === null && tool === 'payload'
@@ -210,6 +232,11 @@ function payloadArgv(input: BuildCommandInput): string[] {
   return invokePayload(input.packageManager, input.yarnMajor, input.payloadScript, [argument])
 }
 
+/**
+ * Builds the argv that runs a package.json script through the project's package manager, passing
+ * `args` on to the script. Runners that echo the script body get their silent flag, so the command
+ * line never reaches the terminal.
+ */
 export function invokeScript(
   packageManager: PackageManager,
   yarnMajor: YarnMajor,
@@ -219,6 +246,11 @@ export function invokeScript(
   return runScript(packageManager, yarnMajor, script, args)
 }
 
+/**
+ * Builds the argv that runs the Payload CLI with `args`. When the project has a non-blank `payload`
+ * script, that script runs, so its own flags and setup apply. Otherwise the project's installed
+ * `payload` binary runs through the package manager.
+ */
 export function invokePayload(
   packageManager: PackageManager,
   yarnMajor: YarnMajor,

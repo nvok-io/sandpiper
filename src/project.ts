@@ -57,6 +57,17 @@ type ResolvedPackageManager = {
   warning: string | null
 }
 
+/**
+ * Reads the target project's package.json in `cwd` and detects what the flow needs: the package
+ * manager (the `packageManager` field, then the lockfile, then npm with a warning), the
+ * `db:migrate` or `migrate` script, the tools in a fixed order, the Prisma major, varlock, the
+ * Payload adapters, and the `sandpiper` config. It reads `cwd` only and never walks to a parent.
+ * Dependencies, devDependencies, and optionalDependencies count. peerDependencies do not.
+ *
+ * Throws a `ProjectError` before the first prompt when package.json is missing or invalid, the
+ * package manager is not on PATH, a detected tool or varlock is not installed, or the config is
+ * invalid.
+ */
 export async function loadProject(cwd: string): Promise<DetectedProject> {
   const root = resolve(cwd)
   const manifest = await readPackageJson(root)

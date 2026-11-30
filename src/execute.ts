@@ -16,6 +16,17 @@ const SECRET_ENV_KEYS = [
 
 const DATABASE_URL_REFERENCE = '%DATABASE_URL%'
 
+/**
+ * Runs a command with the terminal attached and resolves to its exit code: the child's status,
+ * `128 + n` when signal `n` killed it, or 1 when it could not start. It never rejects and never
+ * prints the command line.
+ *
+ * On success it prints `successLine` unless `announceSuccess` is false. On failure it prints
+ * `Command failed (exit n).` A spawn error is printed with the database variables and every URL in
+ * `env` or `argv` replaced by `[redacted]`. On Windows it refuses an argument that holds a quote,
+ * CR, LF, or NUL, and an argument that carries the URL refers to it as `%DATABASE_URL%`. The child
+ * never receives `__VARLOCK_ENV`.
+ */
 export function executeCommand(input: {
   cwd: string
   argv: string[]
@@ -87,6 +98,13 @@ export function executeCommand(input: {
 
 const MAX_COLLECTED_BYTES = 2 * 1024 * 1024
 
+/**
+ * Runs a command with stdout and stderr piped, for callers that parse a tool's output. Resolves to
+ * the exit status, by the same rules as `executeCommand`, and the collected stdout. Both streams
+ * are echoed to the terminal unless `echo` is false. Stderr is echoed but never collected, so a
+ * warning cannot split a parsed list. Collection stops at 2 MiB and sets `truncated`. When the
+ * command cannot start, `output` holds a redacted error sentence instead. It never rejects.
+ */
 export function streamCommand(input: {
   cwd: string
   argv: string[]

@@ -31,6 +31,13 @@ export const DEFAULT_CONFIG: SandpiperConfig = {
   commitMessage: 'chore: migrations',
 }
 
+/**
+ * Validates the optional `sandpiper` key from the target project's package.json and fills in
+ * `DEFAULT_CONFIG` for every key it leaves out. Throws a `ProjectError` that names the key on the
+ * first invalid value: a path that leaves the project, a value that is not an environment variable
+ * name, an unsafe branch or remote name, a repeated target label, or more than 20 `extraEnvVars`.
+ * Target labels lose control characters and are cut to 80 characters, and `commitMessage` to 200.
+ */
 export function parseSandpiperConfig(value: unknown): SandpiperConfig {
   if (value === undefined) return { ...DEFAULT_CONFIG, extraEnvVars: [] }
   if (!isRecord(value)) throw new ProjectError('sandpiper in package.json must be an object.')
@@ -47,6 +54,12 @@ export function parseSandpiperConfig(value: unknown): SandpiperConfig {
   }
 }
 
+/**
+ * Normalizes a path relative to the project root, dropping a leading `./` and trailing slashes.
+ * Returns `null` for any path that could leave the project or read as a command-line flag: an
+ * absolute path, a `.` or `..` segment, an empty segment, a backslash, a NUL, a leading `-`, or
+ * more than 200 characters.
+ */
 export function safeRelative(value: string): string | null {
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > 200) return null
@@ -61,6 +74,11 @@ export function safeRelative(value: string): string | null {
   return segments.join('/')
 }
 
+/**
+ * Reports whether a branch name is safe to pass to git as an argument. It must start with a letter
+ * or digit, use only letters, digits, `.`, `_`, `/`, and `-`, and be at most 151 characters. Names
+ * with `..`, `@{`, `~`, or a trailing `/` are refused.
+ */
 export function isSafeBranch(value: string): boolean {
   return (
     /^[A-Za-z0-9][A-Za-z0-9._/-]{0,150}$/.test(value) &&
@@ -72,10 +90,18 @@ export function isSafeBranch(value: string): boolean {
   )
 }
 
+/**
+ * Reports whether a git remote name is safe to pass to git as an argument: a letter or digit, then
+ * up to 80 letters, digits, `.`, `_`, or `-`.
+ */
 export function isSafeRemote(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(value)
 }
 
+/**
+ * Reports whether `target` is `root` or a path below it, after both are resolved. Callers use it to
+ * keep configured paths, and the real paths their symlinks point to, inside the project.
+ */
 export function isInside(root: string, target: string): boolean {
   const from = resolve(root)
   const to = resolve(target)

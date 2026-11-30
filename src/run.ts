@@ -30,6 +30,13 @@ const TOOL_LABELS = {
   supabase: 'Supabase CLI',
 } as const satisfies Record<ToolId, string>
 
+/**
+ * Runs the interactive flow in the current directory. It loads the project, refuses without a TTY,
+ * asks for the action, and hands off to Status, Migrate, or Generate. A `ProjectError`, `EnvError`,
+ * or `FlowStop` becomes a message and `process.exitCode`: a cancel prints plainly and exits 0, and
+ * a refusal prints in red. Ctrl+C at a prompt and any unexpected error are rethrown for `index.ts`.
+ * It never calls `process.exit`.
+ */
 export async function run(): Promise<void> {
   try {
     await runFlow()
