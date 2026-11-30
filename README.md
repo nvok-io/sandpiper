@@ -465,7 +465,7 @@ base-branch rule.
       "Live EU": { "key": "DATABASE_URL_LIVE_EU_UNPOOLED", "requiresMerge": true }
     },
     "extraEnvVars": [],
-    "baseBranch": "staging",
+    "baseBranch": "main",
     "remote": "origin",
     "commitMessage": "chore: migrations"
   }
