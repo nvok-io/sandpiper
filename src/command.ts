@@ -284,12 +284,14 @@ function runScript(
     case 'pnpm':
       // `pnpm run` prints `$ <script body>` on stderr. `--silent` drops that line and
       // still inherits the child's stdout and stderr. `pnpm exec` does not print it.
-      return args.length > 0
-        ? ['pnpm', 'run', '--silent', script, '--', ...args]
-        : ['pnpm', 'run', '--silent', script]
+      // pnpm hands the script every argument after its name, and a `--` there would reach
+      // the script as a literal argument. Payload reads everything after `--` as a
+      // positional, so `migrate:create -- --skip-empty` names the migration `--skip-empty`.
+      return ['pnpm', 'run', '--silent', script, ...args]
     case 'npm':
       // npm prints `> <name>` and `> <script body>` on stdout. `--silent` drops those
-      // lines. `npm exec` does not print them.
+      // lines. `npm exec` does not print them. npm needs the `--` to stop reading its own
+      // flags, and removes it before the script sees the arguments.
       return args.length > 0
         ? ['npm', 'run', '--silent', script, '--', ...args]
         : ['npm', 'run', '--silent', script]
